@@ -1,7 +1,6 @@
 import { Link, createFileRoute, useNavigate, useRouteContext, useRouterState } from "@tanstack/react-router"
 import { useEffect, useState } from "react"
 
-import { resetAnalytics } from "@/lib/analytics"
 import { API } from "@/lib/api"
 import { Avatar, PageHeader, Skeleton, primaryBtn } from "@/components/op"
 
@@ -108,7 +107,6 @@ function Settings() {
     try {
       await fetch(`${API}/auth/logout`, { method: "POST", credentials: "include" })
     } finally {
-      resetAnalytics()
       navigate({ to: "/login" })
     }
   }
