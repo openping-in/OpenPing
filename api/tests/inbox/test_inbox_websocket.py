@@ -1,0 +1,236 @@
+"""Real WebSocket/PostgreSQL checks; DATABASE_URL must name a fresh openping_tests_ws_* database.
+No app workers, provider calls, or production data are used."""
+import asyncio
+from contextlib import suppress
+from datetime import timedelta
+import socket
+
+import jwt
+from fastapi import FastAPI
+from sqlalchemy import text, update
+from sqlalchemy.engine import make_url
+from sqlmodel.ext.asyncio.session import AsyncSession
+import uvicorn
+from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosed, InvalidStatus
+
+from app.core.db import engine, init_db
+from app.core.security import decode_access_token
+from app.core.settings import settings
+from app.workers import inbox_realtime as realtime
+from app.routers import inbox as route
+from app.controllers import inbox as controller
+from app.models.inbox import Conversation
+from app.services.inbox import changed
+from app.middlewares.auth import AuthenticationMiddleware
+from app.models.templates import utcnow
+from app.models.users import User
+from app.core import whatsapp_connection as connections
+from app.models.whatsapp import WhatsAppConnection
+from tests.auth.accounts import login_cookie
+
+
+async def event(ws):
+    while True:
+        import json
+        data = json.loads(await asyncio.wait_for(ws.recv(), timeout=4))
+        if data["type"] != "ping":
+            return data
+        await ws.send('{"type":"pong"}')
+
+
+async def quiet(ws):
+    try:
+        data = await asyncio.wait_for(event(ws), timeout=0.15)
+    except TimeoutError:
+        return
+    raise AssertionError(f"Unexpected event: {data}")
+
+
+async def wait_until(predicate):
+    async with asyncio.timeout(5):
+        while not predicate():
+            await asyncio.sleep(0.01)
+
+
+async def run():
+    database = make_url(settings.database_url).database or ""
+    if not database.startswith("openping_tests_ws_"):
+        raise RuntimeError("Use a fresh isolated openping_tests_ws_* database")
+    controller.AUTH_INTERVAL = 1
+    settings.jwt_secret_key = "websocket-tests-secret-at-least-32-characters"
+    settings.frontend_url = "https://app.test"
+    settings.meta_waba_id, settings.meta_phone_number_id = "ws-waba", "ws-number"
+    connections._configured.meta_credentials_source = "database"
+    await init_db()
+    async with AsyncSession(engine, expire_on_commit=False) as session:
+        user = User(first_name="WebSocket", last_name="Test", phone={"country_code": "91", "number": "9876543210"},
+                    org_name="Tests", address={"country": "IN", "postal_code": "000000", "city": "Test"},
+                    email="ws@example.test", password="unused")
+        session.add(user)
+        await session.flush()
+        actor = user.id
+        session.add(WhatsAppConnection(waba_id="ws-waba", phone_number_id="ws-number", access_token="unused", app_secret="unused", webhook_verify_token="unused", connected_by=actor))
+        c = Conversation(waba_id="ws-waba", phone_number_id="ws-number", profile_name="Customer")
+        other = Conversation(waba_id="other-waba", phone_number_id="other-number", profile_name="Other scope")
+        session.add(c)
+        session.add(other)
+        await session.commit()
+        cid, other_id = c.id, other.id
+
+    app = FastAPI()
+    app.add_middleware(AuthenticationMiddleware)
+    app.include_router(route.router)
+    listener = asyncio.create_task(realtime.notifications.run())
+    second = realtime.InboxNotifications()
+    second_listener = asyncio.create_task(second.run())
+    await wait_until(lambda: realtime.notifications.available and second.available)
+    second_queue = second.subscribe(("ws-waba", "ws-number"))
+    server = uvicorn.Server(uvicorn.Config(app, log_level="error", lifespan="off", ws="websockets-sansio"))
+    bound = socket.socket()
+    bound.bind(("127.0.0.1", 0))
+    port = bound.getsockname()[1]
+    serving = asyncio.create_task(server.serve(sockets=[bound]))
+    await wait_until(lambda: server.started)
+    url = f"ws://127.0.0.1:{port}/inbox/live"
+    token = await login_cookie(actor)
+    sid = decode_access_token(token)[1]
+    headers = {"Cookie": f"{settings.jwt_cookie_name}={token}"}
+    checks = []
+
+    def check(label, value=True):
+        assert value, label
+        checks.append(label)
+        print("ok  " + label, flush=True)
+
+    async def rejected(cookie=None, origin="https://app.test"):
+        try:
+            async with connect(url, origin=origin, additional_headers={"Cookie": f"{settings.jwt_cookie_name}={cookie}"} if cookie else {}):
+                raise AssertionError("Unauthenticated WebSocket accepted")
+        except InvalidStatus as error:
+            assert error.response.status_code == 403
+
+    try:
+        await rejected()
+        await rejected("broken-token")
+        await rejected(token, "https://attacker.test")
+        await rejected(token, "null")
+        await rejected(token, "https://[bad")
+        expired = jwt.encode({"sub": str(actor), "sid": sid, "exp": utcnow() - timedelta(seconds=1)}, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
+        await rejected(expired)
+        magic = jwt.encode({"sub": str(actor), "purpose": "verify_email", "exp": utcnow() + timedelta(hours=1)},
+                           settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
+        await rejected(magic)
+        check("missing/invalid/expired/magic-link cookies and hostile origins rejected")
+
+        short_token = jwt.encode({"sub": str(actor), "sid": sid, "exp": utcnow() + timedelta(seconds=1)}, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
+        async with connect(url, origin="https://app.test", additional_headers={"Cookie": f"{settings.jwt_cookie_name}={short_token}"}) as ws:
+            assert await event(ws) == {"type": "ready"}
+            try:
+                await event(ws)
+                raise AssertionError("Expired session retained live access")
+            except ConnectionClosed as error:
+                assert error.code == 4401
+            check("established sockets close when their JWT expires")
+
+        async with connect(url, origin="https://app.test", additional_headers=headers) as ws:
+            assert await event(ws) == {"type": "ready"}
+            async with AsyncSession(engine) as session:
+                await session.exec(update(WhatsAppConnection).values(phone_number_id="changed-number"))
+                await session.commit()
+            try:
+                await event(ws)
+                raise AssertionError("Changed sender scope retained live access")
+            except ConnectionClosed as error:
+                assert error.code == 4401
+            async with AsyncSession(engine) as session:
+                await session.exec(update(WhatsAppConnection).values(phone_number_id="ws-number"))
+                await session.commit()
+            check("established sockets close when the active sender changes")
+
+        async with connect(url, origin="https://app.test", additional_headers=headers) as ws, \
+                   connect(url, origin="https://app.test", additional_headers=headers) as teammate:
+            check("authenticated sockets receive ready", await event(ws) == {"type": "ready"} and await event(teammate) == {"type": "ready"})
+            async with AsyncSession(engine) as session:
+                conversation = await session.get(Conversation, cid)
+                await changed(session, conversation, "message")
+                await quiet(ws)
+                await quiet(teammate)
+                await session.commit()
+            check("notifications occur only after commit", await event(ws) == {"type": "inbox.changed"})
+            check("all agents see the committed update", await event(teammate) == {"type": "inbox.changed"})
+            check("independent process listener receives database notification", await asyncio.wait_for(second_queue.get(), 2) == {"type": "inbox.changed"})
+
+            async with AsyncSession(engine) as session:
+                await changed(session, await session.get(Conversation, cid), "rolled-back")
+                await session.rollback()
+            await quiet(ws)
+            await quiet(teammate)
+            check("rolled-back changes are not published")
+            async with AsyncSession(engine) as session:
+                await changed(session, await session.get(Conversation, other_id), "message")
+                await session.commit()
+            await quiet(ws)
+            await quiet(teammate)
+            check("other WABA/number notifications never reach this socket")
+
+            for kind in ("status", "media", "reaction", "read"):
+                async with AsyncSession(engine) as session:
+                    await changed(session, await session.get(Conversation, cid), kind)
+                    await session.commit()
+                assert await event(ws) == {"type": "inbox.changed"}
+                assert await event(teammate) == {"type": "inbox.changed"}
+            check("delivery, media, reaction, and shared-read updates are live")
+
+            listener.cancel()
+            with suppress(asyncio.CancelledError):
+                await listener
+            try:
+                await event(ws)
+                raise AssertionError("Disconnected notification source kept socket live")
+            except ConnectionClosed as error:
+                assert error.code == 1013
+            check("notification-source loss closes sockets for reconnect/fallback")
+
+        listener = asyncio.create_task(realtime.notifications.run())
+        await wait_until(lambda: realtime.notifications.available)
+        async with connect(url, origin="https://app.test", additional_headers=headers) as ws:
+            assert await event(ws) == {"type": "ready"}
+
+            async with AsyncSession(engine) as session:
+                await session.exec(update(WhatsAppConnection).values(connected_by=None))
+                row = await session.get(User, actor)
+                await session.delete(row)
+                await session.commit()
+            try:
+                await event(ws)
+                raise AssertionError("Deleted account retained live access")
+            except ConnectionClosed as error:
+                assert error.code == 4401
+            check("open sockets recheck account and session authorization")
+
+        queue = second.subscribe(("bounded", "queue"))
+        for _ in range(10000):
+            second.publish(("bounded", "queue"))
+        check("slow clients have a bounded coalescing queue", queue.qsize() == 1)
+        second.unsubscribe(("bounded", "queue"), queue)
+
+        async with AsyncSession(engine) as session:
+            await session.exec(text("SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                                    "WHERE datname = current_database() AND query LIKE 'LISTEN %openping_inbox%'"))
+        await wait_until(lambda: not realtime.notifications.available and not second.available)
+        await wait_until(lambda: realtime.notifications.available and second.available)
+        check("lost PostgreSQL listener connections recover automatically")
+        print(f"{len(checks)} WebSocket checks passed", flush=True)
+    finally:
+        server.should_exit = True
+        await asyncio.wait_for(serving, timeout=10)
+        for task in (listener, second_listener):
+            task.cancel()
+        await asyncio.gather(listener, second_listener, return_exceptions=True)
+        assert not realtime.notifications.listeners
+        await engine.dispose()
+
+
+if __name__ == "__main__":
+    asyncio.run(run())

@@ -1,0 +1,52 @@
+from datetime import datetime, timezone
+from typing import Optional
+
+from sqlalchemy import Column, DateTime
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlmodel import Field, SQLModel
+
+from app.models.ids import id_field, ref
+
+
+def utcnow() -> datetime:
+    """Aware UTC. Every timestamp column here is TIMESTAMPTZ and would reject
+    a naive value outright rather than silently truncating the offset."""
+    return datetime.now(timezone.utc)
+
+
+class Template(SQLModel, table=True):
+    __tablename__ = "templates"
+
+    id: str = id_field()
+    # Metadata only — visibility is scoped by waba_id, not by owner. NULL for
+    # templates imported from Meta, which have no local creator.
+    owner_id: Optional[str] = ref("users", default=None, description="The user who submitted this template, if it originated here.")
+    channel: str = Field(default="whatsapp", index=True)
+    name: str = Field(index=True)
+    category: str
+    language: str = Field(default="en_US")
+    # Store TemplateCreate components as a whole JSONB value; subfields are never queried.
+    components: dict = Field(sa_column=Column(JSONB, nullable=False))
+
+    # Submitted templates start PENDING; status webhooks or sync update Meta's review state.
+    status: str = Field(default="PENDING", index=True)
+    # Meta's own template id — the join key for webhook events.
+    meta_template_id: Optional[str] = Field(default=None, index=True)
+    waba_id: Optional[str] = Field(default=None, index=True)
+    # Populated on REJECTED; Meta returns a coarse enum, not free text.
+    rejected_reason: Optional[str] = None
+    # GREEN / YELLOW / RED once the template has sent enough messages.
+    quality_score: Optional[str] = None
+    # timezone=True throughout: we always write aware UTC, and a naive column
+    # would reject it outright rather than silently truncating the offset.
+    status_updated_at: Optional[datetime] = Field(
+        default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
+    )
+    created_at: datetime = Field(
+        default_factory=utcnow,
+        sa_column=Column(DateTime(timezone=True), nullable=False),
+    )
+    updated_at: datetime = Field(
+        default_factory=utcnow,
+        sa_column=Column(DateTime(timezone=True), nullable=False),
+    )

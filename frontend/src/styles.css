@@ -1,0 +1,544 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/inter-tight";
+
+@custom-variant dark (&:is(.dark *));
+
+:root {
+  --font-geist-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-geist-mono: "Geist Mono Variable", ui-monospace, monospace;
+
+  /* Base palette (auth fallbacks); the dashboard and site override it via .op-app. */
+  --background: #0c0c0c;
+  --foreground: #f0f0f0;
+  --card: #121212;
+  --card-foreground: #f0f0f0;
+  --popover: #121212;
+  --popover-foreground: #f0f0f0;
+  --primary: #0866ff;
+  --primary-foreground: #ffffff;
+  --secondary: #1c1c1c;
+  --secondary-foreground: #f0f0f0;
+  --muted: #1a1a1a;
+  --muted-foreground: #8a8a8a;
+  --accent: #16233c;
+  --accent-foreground: #ffffff;
+  --destructive: oklch(0.62 0.21 25);
+  --border: #262626;
+  --input: #2a2a2a;
+  --ring: #0866ff;
+  --chart-1: #0866ff;
+  --chart-2: #3b82f6;
+  --chart-3: #22d3ee;
+  --chart-4: #60a5fa;
+  --chart-5: #1e40af;
+  --radius: 0;
+  --sidebar: #0a0a0a;
+  --sidebar-foreground: #f0f0f0;
+  --sidebar-primary: #0866ff;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #16233c;
+  --sidebar-accent-foreground: #ffffff;
+  --sidebar-border: #1f1f1f;
+  --sidebar-ring: #0866ff;
+  /* still referenced by @theme inline */
+  --surface: #000000;
+  --border-dim: #2a2a2a;
+  --accent-dark: #004ecb;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-surface: var(--surface);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+  --font-heading: var(--font-geist-sans);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  font-family: var(--font-geist-mono), "Courier New", monospace;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+::selection {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) var(--background);
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--background);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: var(--radius);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--muted-foreground);
+}
+
+.dark {
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.985 0 0);
+  --card: oklch(0.205 0 0);
+  --card-foreground: oklch(0.985 0 0);
+  --popover: oklch(0.205 0 0);
+  --popover-foreground: oklch(0.985 0 0);
+  --primary: oklch(0.922 0 0);
+  --primary-foreground: oklch(0.205 0 0);
+  --secondary: oklch(0.269 0 0);
+  --secondary-foreground: oklch(0.985 0 0);
+  --muted: oklch(0.269 0 0);
+  --muted-foreground: oklch(0.708 0 0);
+  --accent: oklch(0.269 0 0);
+  --accent-foreground: oklch(0.985 0 0);
+  --destructive: oklch(0.704 0.191 22.216);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.556 0 0);
+  --chart-1: oklch(0.87 0 0);
+  --chart-2: oklch(0.556 0 0);
+  --chart-3: oklch(0.439 0 0);
+  --chart-4: oklch(0.371 0 0);
+  --chart-5: oklch(0.269 0 0);
+  --sidebar: oklch(0.205 0 0);
+  --sidebar-foreground: oklch(0.985 0 0);
+  --sidebar-primary: oklch(0.488 0.243 264.376);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.269 0 0);
+  --sidebar-accent-foreground: oklch(0.985 0 0);
+  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-ring: oklch(0.556 0 0);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+  html {
+    @apply font-sans;
+  }
+}
+/* Warm palette tokens. Pages use var(--op-*) so one list drives light and dark.
+   Light is the default; dark applies when <html> has .dark (next-themes, following the OS by default). */
+:root {
+  --op-bg: #EDEDEB;
+  --op-panel: #FAFAF8;
+  --op-panel-2: #FCFCFB;
+  --op-card: #FFFFFF;
+  --op-ink: #141414;
+  --op-ink-2: #3A3A3C;
+  --op-ink-3: #57575B;
+  --op-muted: #6E6E73;
+  --op-muted-2: #8A8A8E;
+  --op-line: #EEEEEA;
+  --op-line-2: #F1F1EF;
+  --op-chip: #F4F4F2;
+  --op-bubble: #F2F2F0;
+  --op-field: #F0EFEB;
+  --op-field-hover: #EBEAE5;
+  --op-line-3: #DADAD6;
+  --op-line-4: #E3E3DF;
+  --op-sand: #F4F1EC;
+  --op-peach: #FFE6D5;
+  --op-peach-2: #FFF5EE;
+  --op-peach-3: #FFF7F1;
+  --op-peach-4: #FFFAF6;
+  --op-peach-5: #FFF8F3;
+  --op-peach-line: #F1CDB3;
+  --op-peach-line-2: #F8DCC8;
+  --op-rust: #9A3412;
+  --op-rust-2: #7C2D12;
+  --op-ok-bg: #EEF8F1;
+  --op-ok-line: #C7E6D1;
+  --op-ok: #16692E;
+  --op-bad-bg: #FDF0F0;
+  --op-bad-line: #F2CFCF;
+  --op-bad: #A12A2A;
+  --op-warn-bg: #FFF8E6;
+  --op-warn-line: #F3DFAE;
+  --op-warn: #8A5A00;
+  --op-solid: #141414;
+}
+
+:root.dark {
+  --op-bg: #0F0E0D;
+  --op-panel: #171513;
+  --op-panel-2: #1B1917;
+  --op-card: #1F1C1A;
+  --op-ink: #F2EFEC;
+  --op-ink-2: #D9D4CF;
+  --op-ink-3: #BDB7B1;
+  --op-muted: #A39D97;
+  --op-muted-2: #8C8681;
+  --op-line: #2E2A27;
+  --op-line-2: #2A2623;
+  --op-chip: #2A2623;
+  --op-bubble: #2A2623;
+  --op-field: #26221F;
+  --op-field-hover: #2E2A26;
+  --op-line-3: #3D3833;
+  --op-line-4: #3D3833;
+  --op-sand: #23201D;
+  --op-peach: #3B2316;
+  --op-peach-2: #2A1D15;
+  --op-peach-3: #251A13;
+  --op-peach-4: #221913;
+  --op-peach-5: #241A14;
+  --op-peach-line: #5A3420;
+  --op-peach-line-2: #4A2C1B;
+  --op-rust: #F48B4A;
+  --op-rust-2: #FFB27A;
+  --op-ok-bg: #12271A;
+  --op-ok-line: #1F4A2E;
+  --op-ok: #6FD08F;
+  --op-bad-bg: #2E1515;
+  --op-bad-line: #5A2626;
+  --op-bad: #F29191;
+  --op-warn-bg: #2B2210;
+  --op-warn-line: #5A4A1E;
+  --op-warn: #E8B54D;
+  --op-solid: #3A3530;
+  color-scheme: dark;
+}
+
+/* The orange and ember cards look the same in both modes, so anything inside them keeps light tokens
+   (peach captions, white buttons with dark text). */
+:root.dark :is(.op-flame, .op-ember) {
+  --op-bg: #EDEDEB;
+  --op-panel: #FAFAF8;
+  --op-panel-2: #FCFCFB;
+  --op-card: #FFFFFF;
+  --op-ink: #141414;
+  --op-ink-2: #3A3A3C;
+  --op-ink-3: #57575B;
+  --op-muted: #6E6E73;
+  --op-muted-2: #8A8A8E;
+  --op-line: #EEEEEA;
+  --op-line-2: #F1F1EF;
+  --op-chip: #F4F4F2;
+  --op-bubble: #F2F2F0;
+  --op-field: #F0EFEB;
+  --op-field-hover: #EBEAE5;
+  --op-line-3: #DADAD6;
+  --op-line-4: #E3E3DF;
+  --op-sand: #F4F1EC;
+  --op-peach: #FFE6D5;
+  --op-peach-2: #FFF5EE;
+  --op-peach-3: #FFF7F1;
+  --op-peach-4: #FFFAF6;
+  --op-peach-5: #FFF8F3;
+  --op-peach-line: #F1CDB3;
+  --op-peach-line-2: #F8DCC8;
+  --op-rust: #9A3412;
+  --op-rust-2: #7C2D12;
+  --op-ok-bg: #EEF8F1;
+  --op-ok-line: #C7E6D1;
+  --op-ok: #16692E;
+  --op-bad-bg: #FDF0F0;
+  --op-bad-line: #F2CFCF;
+  --op-bad: #A12A2A;
+  --op-warn-bg: #FFF8E6;
+  --op-warn-line: #F3DFAE;
+  --op-warn: #8A5A00;
+  --op-solid: #141414;
+}
+
+/* Dashboard palette for shadcn primitives. Scoped with :has so Radix portals and toasts pick it up too. */
+:root:has(.op-app) {
+  --background: var(--op-panel);
+  --foreground: var(--op-ink);
+  --card: var(--op-card);
+  --card-foreground: var(--op-ink);
+  --popover: var(--op-card);
+  --popover-foreground: var(--op-ink);
+  --primary: #c2410c;
+  --primary-foreground: #ffffff;
+  --secondary: var(--op-chip);
+  --secondary-foreground: var(--op-ink);
+  --muted: var(--op-chip);
+  --muted-foreground: var(--op-muted);
+  --accent: var(--op-peach);
+  --accent-foreground: var(--op-rust-2);
+  --destructive: #c0262d;
+  --border: var(--op-line);
+  --input: var(--op-line-3);
+  --ring: #e8a57e;
+  --chart-1: #e2560f;
+  --chart-2: #7c2d12;
+  --chart-3: #f48b4a;
+  --chart-4: #fdba8c;
+  --chart-5: #9a3412;
+  --radius: 0.75rem;
+  --font-display: "SF Pro Display", "Inter Tight Variable", -apple-system, sans-serif;
+}
+
+/* Dropdowns and menus render in a portal outside .op-app, so the body needs the font too. */
+.op-app,
+body:has(.op-app) {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter Variable", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.op-app :focus-visible {
+  outline: 3px solid rgba(194, 65, 12, 0.5);
+  outline-offset: 2px;
+}
+
+/* Fields that opt out with outline-none sit inside a pill whose focus-within ring already shows focus. */
+.op-app :is(input, textarea).outline-none:focus-visible {
+  outline: none;
+}
+
+.op-display {
+  font-family: var(--font-display);
+}
+
+/* Diagonal hatch used for "scheduled", "failed" and empty states in the dashboard. */
+.op-hatch {
+  background: repeating-linear-gradient(135deg, #edbe9c 0 2px, rgba(255, 255, 255, 0) 2px 7px), #fff7f1;
+  box-shadow: inset 0 0 0 1px #f1cdb3;
+}
+
+:root.dark .op-hatch {
+  background: repeating-linear-gradient(135deg, rgba(237, 190, 156, 0.35) 0 2px, rgba(0, 0, 0, 0) 2px 7px), #2a1d15;
+  box-shadow: inset 0 0 0 1px #5a3420;
+}
+
+/* Striped bars inside the orange card keep their light look. */
+:root.dark .op-flame .op-hatch {
+  background: repeating-linear-gradient(135deg, #edbe9c 0 2px, rgba(255, 255, 255, 0) 2px 7px), #fff7f1;
+  box-shadow: inset 0 0 0 1px #f1cdb3;
+}
+
+/* Softer hatch for larger "coming soon" areas (the design's note card). */
+.op-soon {
+  background: repeating-linear-gradient(135deg, rgba(237, 190, 156, 0.25) 0 2px, rgba(255, 255, 255, 0) 2px 8px), #fff7f1;
+  box-shadow: inset 0 0 0 1px #f8dcc8;
+}
+
+:root.dark .op-soon {
+  background: repeating-linear-gradient(135deg, rgba(237, 190, 156, 0.12) 0 2px, rgba(0, 0, 0, 0) 2px 8px), #221913;
+  box-shadow: inset 0 0 0 1px #4a2c1b;
+}
+
+/* WhatsApp's own chat colours for template previews (components/template-preview.tsx), light and dark,
+   so a preview looks like the message the contact gets. */
+.op-wa {
+  --wa-chat: #EFEAE2;
+  --wa-bar: #F0F2F5;
+  --wa-bubble: #FFFFFF;
+  --wa-ink: #111B21;
+  --wa-muted: #667781;
+  --wa-action: #1DAA61;
+  --wa-line: rgba(11, 20, 26, 0.1);
+  --wa-media: #DFE5E7;
+  --wa-media-ink: rgba(11, 20, 26, 0.3);
+  --wa-code: rgba(11, 20, 26, 0.06);
+}
+
+:root.dark .op-wa {
+  --wa-chat: #0B141A;
+  --wa-bar: #202C33;
+  --wa-bubble: #202C33;
+  --wa-ink: #E9EDEF;
+  --wa-muted: #8696A0;
+  --wa-action: #21C063;
+  --wa-line: rgba(233, 237, 239, 0.12);
+  --wa-media: rgba(255, 255, 255, 0.06);
+  --wa-media-ink: rgba(233, 237, 239, 0.3);
+  --wa-code: rgba(255, 255, 255, 0.08);
+}
+
+/* Dark card with the dotted orange glow (MCP promo, API card). */
+.op-ember {
+  background:
+    repeating-radial-gradient(circle at 110% -10%, rgba(255, 138, 76, 0.28) 0 1px, transparent 1.5px 9px),
+    radial-gradient(circle at 100% 0%, #6b2408 0%, rgba(107, 36, 8, 0) 65%),
+    #171210;
+  color: #ffffff;
+}
+
+.op-flame {
+  background:
+    radial-gradient(circle at 100% 0%, rgba(255, 160, 100, 0.45) 0%, rgba(255, 160, 100, 0) 50%),
+    linear-gradient(150deg, #c8470b 0%, #a8380a 55%, #7c2d12 100%);
+  color: #ffffff;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .op-app * {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+/* Detail and form pages still use shadcn primitives; bring them onto the dashboard's shapes.
+   Unlayered on purpose so it beats the primitives' own utility classes. */
+.op-app [data-slot="card"] {
+  border-radius: 22px;
+  border: 1px solid var(--op-line);
+  box-shadow: none;
+  background: var(--op-card);
+}
+
+.op-app [data-slot="card-title"] {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.op-app [data-slot="button"] {
+  border-radius: 999px;
+}
+
+.op-app :is([data-slot="input"], [data-slot="select-trigger"], [data-slot="textarea"]) {
+  border-radius: 12px;
+}
+
+/* Numbered step badge before a card title (New campaign); the number comes from data-step. */
+.op-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.op-step::before {
+  content: attr(data-step);
+  display: inline-flex;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: var(--op-solid);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* The inbox thread: WhatsApp's layout in OpenPing's colours. Template previews keep .op-wa's real ones,
+   except on the Campaigns and Templates pages, which show the message as the thread will.
+   :root.dark in the selector so this outranks .op-wa's dark values. */
+:root .op-chat,
+:root.dark .op-chat {
+  --wa-chat: var(--op-panel-2);
+  --wa-bar: var(--op-panel);
+  --wa-bubble: var(--op-bubble);
+  --wa-ink: var(--op-ink);
+  --wa-muted: var(--op-muted);
+  --wa-action: #E2560F;
+  --wa-code: rgba(127, 127, 127, 0.16);
+  --wa-out: #C8470B;
+  --wa-input: var(--op-card);
+  --wa-read: #FFFFFF;
+  --wa-send: #C2410C;
+  --wa-dots: rgba(226, 86, 15, 0.07);
+}
+/* Light: the app's near-white surfaces can't separate the wall, bars and bubbles, so the wall goes warm
+   and everything on it goes white. */
+:root:not(.dark) .op-chat {
+  --wa-chat: #F3EDE4;
+  --wa-bar: var(--op-card);
+  --wa-bubble: #FFFFFF;
+  --wa-input: var(--op-field);
+  --wa-dots: rgba(194, 65, 12, 0.09);
+}
+/* An outgoing bubble is solid orange, so whatever sits on it reads white. */
+.op-bubble-out {
+  --wa-ink: #FFFFFF;
+  --wa-muted: rgba(255, 255, 255, 0.8);
+  --wa-action: #FFD9C2;
+  --wa-code: rgba(255, 255, 255, 0.15);
+  --wa-media: rgba(0, 0, 0, 0.2);
+  --wa-media-ink: rgba(255, 255, 255, 0.75);
+}
+.op-wa-wall {
+  background-color: var(--wa-chat);
+  background-image: radial-gradient(var(--wa-dots) 1.5px, transparent 1.5px), radial-gradient(var(--wa-dots) 1.5px, transparent 1.5px);
+  background-position: 0 0, 12px 12px;
+  background-size: 24px 24px;
+}
+.op-tail-in::before,
+.op-tail-out::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  width: 8px;
+  height: 13px;
+}
+.op-tail-in::before {
+  left: -8px;
+  background: var(--wa-bubble);
+  clip-path: polygon(0 0, 100% 0, 100% 100%);
+}
+.op-tail-out::after {
+  right: -8px;
+  background: var(--wa-out);
+  clip-path: polygon(0 0, 100% 0, 0 100%);
+}

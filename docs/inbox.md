@@ -1,0 +1,1344 @@
+# How the shared WhatsApp inbox works
+
+Status: **implementation inventory and remaining work**, checked against the repository on **20 October 2026**. This is the detailed inbox companion to [How broadcasts work](broadcast.md).
+
+The inbox is implemented, but implementation, rollout and live-provider verification are different things. Receiving/viewing is available when the application and workers run. Reply and media switches default to off. Outgoing reactions require separate version/account verification. The retained automated results use mocked or blocked Meta calls. A first live exchange on Meta's test number (inbound text/image, image download, quoted text reply, delivery and read acknowledgement) is recorded in [22.4](#224-live-account-exchange-20-october-2026); it does not certify templates, outgoing media, reactions or production capacity.
+
+This document describes **what the code currently does**, including its limits. The [earlier product specification](Messaging/inbox.md) describes the intended complete product; statements in that specification must not be mistaken for implemented behavior. The shorter [implementation and rollout note](Messaging/inbox-implementation.md) and [verification artifacts](Messaging/verification/inbox-validation-2026-10-20.json) provide supporting detail.
+
+## Contents
+
+1. [What is implemented today](#1-what-is-implemented-today)
+2. [The whole system](#2-the-whole-system)
+3. [What is stored where](#3-what-is-stored-where)
+4. [PostgreSQL: every inbox table](#4-postgresql-every-inbox-table)
+5. [ClickHouse: content, events, raw history and usage](#5-clickhouse-content-events-raw-history-and-usage)
+6. [Private files and volumes](#6-private-files-and-volumes)
+7. [Conversations, contacts and identities](#7-conversations-contacts-and-identities)
+8. [Webhook verification and durable acceptance](#8-webhook-verification-and-durable-acceptance)
+9. [Processing an incoming delivery](#9-processing-an-incoming-delivery)
+10. [Message order, shared unread and revisions](#10-message-order-shared-unread-and-revisions)
+11. [Creating an outgoing reply](#11-creating-an-outgoing-reply)
+12. [Dispatch and statuses](#12-dispatch-and-statuses)
+13. [Sharing the sender with broadcasts and tests](#13-sharing-the-sender-with-broadcasts-and-tests)
+14. [Attachments from receipt to download](#14-attachments-from-receipt-to-download)
+15. [Quoted replies, broadcast context and reactions](#15-quoted-replies-broadcast-context-and-reactions)
+16. [The API](#16-the-api)
+17. [The frontend](#17-the-frontend)
+18. [Workers, claims and recovery](#18-workers-claims-and-recovery)
+19. [Retention and deletion](#19-retention-and-deletion)
+20. [Permissions and failure behavior](#20-permissions-and-failure-behavior)
+21. [Configuration, startup and operations](#21-configuration-startup-and-operations)
+22. [What has actually been tested](#22-what-has-actually-been-tested)
+23. [Where the code is](#23-where-the-code-is)
+24. [What remains to complete the inbox](#24-what-remains-to-complete-the-inbox)
+25. [Status summary: not complete yet](#25-status-summary-not-complete-yet)
+
+## 1. What is implemented today
+
+All logged-in users share the active business number's conversations and its local unread state. This is not an owner-specific inbox. Broadcast records retain their existing per-user access rules.
+
+| Area | Current implementation | Boundary or unfinished part |
+| --- | --- | --- |
+| Receive text | Verify and durably queue deliveries, archive bytes, store content and project one message | Requires a configured webhook/app secret and working consumers |
+| Shared conversations | One conversation per sender identity within the business number; link a shared contact when possible | A phone and an opaque identity for the same customer are not reconciled into one conversation |
+| Phone-less senders | Keep their opaque sender string and message with no invented contact number | Outbound opaque addressing is rejected |
+| Other inbound content | Media metadata, buttons, interactive responses, location, contact-card/order/system summaries and unknown-type placeholders | Many structured types have a summary rather than a full interactive renderer |
+| Shared unread | Transactional display sequence, shared read watermark and unread counter | There is no per-agent unread state or assignment workflow |
+| Text/template replies | Staged content, a Redis waiting list and a `sending` marker before each Meta call | `INBOX_REPLIES_ENABLED=false` by default; live validation remains required |
+| Reply permission | Active sender, suppression, local 24-hour window and template checks | This is an application gate, not a complete consent/pricing/capability engine |
+| Delivery | Separate accepted/sent/delivered/read/failed/unknown states; statuses matched by callback data or provider ID | Not every possible provider status has a dedicated UI state |
+| Scheduling | Shared PostgreSQL sender turn and in-memory pacing; bounded broadcast turns | Tests use the same budget but are still synchronous, rather than queued inbox replies |
+| Attachments | Private upload/download, streamed incoming transfer, checksums/type/codec checks, retry and failure display | Media is off by default; local-volume storage supports one shared host |
+| Reactions | Incoming target-bubble updates; gated outgoing payload and a thumbs-up UI action | Version rules, target eligibility and a full reaction model need completion |
+| Quoted replies | Validate a local target, send its wamid, resolve incoming context | Legacy broadcast text was not snapshotted and cannot be reconstructed exactly |
+| Recovery | Idempotent handlers; a failing webhook is requeued up to ten times, malformed elements are logged and skipped | No raw-webhook inspection or replay; a dropped webhook survives only in the logs |
+| Refresh | Authenticated WebSocket invalidations; the browser reloads the latest page | A status change on a message older than the latest page shows after reopening the conversation; HTTP fallback and a 60-second reconciliation sweep remain; large-scale browser coverage is still needed |
+| Retention | 13-month content/media policy; processed raw cleanup after seven days | Full erasure, backups and several lifecycle races still need work |
+
+An incoming delivery report alone does **not** create a customer conversation. A thread appears when an inbound message is projected or an agent explicitly starts a conversation with a shared contact. A broadcast does not copy every recipient into chat history; a thread instead shows the broadcasts sent to its contact (see [15.2](#152-broadcast-reply-context)).
+
+## 2. The whole system
+
+### 2.1 Components and storage
+
+```mermaid
+flowchart TB
+    subgraph L1["1. A CUSTOMER WRITES: the API answers Meta once RabbitMQ holds the webhook"]
+        direction LR
+        M1{{"<b>Meta</b><br/>WhatsApp"}} -->|"signed POST"| A1["<b>API</b><br/>checks size + signature"]
+        A1 -->|"raw webhook,<br/>confirmed publish"| Q1[/"<b>RabbitMQ</b><br/>queue webhook.ingress.v1"/]
+        Q1 -->|"up to 500<br/>at a time"| W1[["<b>Webhook worker</b>"]]
+        W1 -->|"message content,<br/>status rows"| C1[("<b>ClickHouse</b>")]
+        W1 -->|"bubble, order, unread,<br/>pending downloads"| P1[("<b>PostgreSQL</b>")]
+    end
+
+    subgraph L2["2. AN AGENT REPLIES: waits in Redis, sent by the number's RabbitMQ consumer"]
+        direction LR
+        U2(["👤 Agent<br/>presses Send"]) -->|"reply"| A2["<b>API</b>"]
+        A2 -->|"content +<br/>QUEUED event"| C2[("<b>ClickHouse</b>")]
+        A2 -->|"message ID"| R2[("<b>Redis</b><br/>waiting list per number")]
+        A2 -->|"reply job"| Q2[/"<b>RabbitMQ</b><br/>queue send.&lt;number&gt;"/]
+        Q2 -->|"reply jobs and<br/>broadcast slices"| S2[["<b>Number's consumer</b><br/>holds the sender turn"]]
+        R2 -->|"oldest first"| S2
+        S2 -->|"IN_FLIGHT event,<br/>then the message"| M2{{"<b>Meta</b><br/>WhatsApp"}}
+    end
+
+    subgraph L3["3. ATTACHMENTS AND BLUE TICKS: no job table, the rows say what's left"]
+        direction LR
+        P3[("<b>PostgreSQL</b><br/>inbox_media_assets")] -->|"PENDING<br/>downloads"| MW[["<b>Media worker</b>"]]
+        MW <-->|"fresh URL,<br/>file bytes"| M3{{"<b>Meta</b><br/>WhatsApp"}}
+        MW -->|"checked file"| F3[("<b>Private volume</b><br/>attachments")]
+        U3(["👤 Agent<br/>reads the thread"]) -->|"after the read<br/>is saved"| RA["<b>API</b>"]
+        RA -->|"read<br/>acknowledgement"| M3
+    end
+
+    subgraph L4["4. THE SHARED INBOX: every agent sees the same threads"]
+        direction LR
+        P4[("<b>PostgreSQL</b>")] -->|"something<br/>changed"| A4["<b>API</b>"]
+        A4 -->|"WebSocket<br/>nudge"| U4(["👤 Inbox UI<br/>list + thread"])
+        U4 -->|"fetch changes,<br/>download files"| A4
+        A4 <-->|"keys, order,<br/>unread"| P4
+        A4 <-->|"message<br/>text"| C4[("<b>ClickHouse</b>")]
+        A4 <-->|"private<br/>files"| F4[("<b>Private volume</b>")]
+    end
+
+    L1 ~~~ L2 ~~~ L3 ~~~ L4
+```
+
+| Store | Owns |
+| --- | --- |
+| PostgreSQL | Conversations, identities, message keys, order and unread, media metadata and download state |
+| Redis | Inbox replies waiting to send (and being sent), per number; removed once Meta's outcome is recorded |
+| ClickHouse | Message content, status/reaction events, template usage |
+| RabbitMQ | Confirmed webhook intake and broadcast send jobs; no chat sends |
+| Private volume | Attachment bytes |
+
+Delivered/read/failed reports for replies come back through step 1, like any other webhook.
+
+Two different work mechanisms are in use:
+
+- **RabbitMQ** carries accepted raw webhook envelopes, broadcast/import jobs and inbox reply jobs. A reply job only says "this number has replies waiting"; the replies themselves wait in a **Redis** list per number.
+- **The PostgreSQL rows themselves** say what media work is left: the media loops poll `PENDING` assets. There is no job table.
+
+The workers run as asynchronous tasks inside each API process. They are not separate services in Compose. Sender locks and row claims (`FOR UPDATE SKIP LOCKED`) coordinate competing API processes; each process still has its own worker/transfer limits.
+
+### 2.2 The main durability boundaries
+
+```mermaid
+flowchart LR
+    A["Meta POST"] --> B["Broker confirms raw envelope"]
+    B --> C["Return HTTP 200 to Meta"]
+    B --> D["Archive confirmed in ClickHouse"]
+    D --> E["Content confirmed in ClickHouse"]
+    E --> F["PostgreSQL projection commits<br/>bubble visible + unread increment"]
+    F --> G["Worker acknowledges RabbitMQ"]
+```
+
+HTTP acceptance means the broker confirmed the delivery. It does not mean the content is already visible. Browser visibility follows worker processing, WebSocket notification, and a reload of the latest page.
+
+There is no atomic transaction across PostgreSQL, ClickHouse, RabbitMQ, the filesystem and Meta. Stable logical IDs, conditional projection, a sending marker in Redis before each Meta call and retryable references bridge those boundaries. The system aims to prevent duplicate automatic sends; it cannot promise an exactly-once transaction with Meta.
+
+## 3. What is stored where
+
+| Data | Authoritative location | How it is referenced |
+| --- | --- | --- |
+| Customer phone/profile and conversation association | PostgreSQL | Conversation UUID, derived from the scoped sender identity |
+| Contact name/phone/provenance | Existing PostgreSQL `contacts` | Nullable `inbox_conversations.contact_id` |
+| Exact inbound message element | ClickHouse `inbox_content.payload.raw` | Scope + conversation UUID + internal message UUID |
+| Inbound display summary | ClickHouse `inbox_content.payload.text` | Same content key |
+| Outgoing text/template variables and prepared dispatch snapshot | ClickHouse `inbox_content.payload` | Internal message UUID; not copied into a PostgreSQL transcript |
+| Inbox status, reaction, outcome and local-error payloads | ClickHouse `inbox_events.payload` | Message/event IDs |
+| Replies waiting to send | Redis lists `<db>:inbox:<number>:waiting` and `:sending` | Message UUID |
+| A reply's state (queued, sending, Meta outcome, statuses) | ClickHouse `inbox_events` | Message UUID; the strongest event is the state |
+| Wamid lookup and broadcast reply context | PostgreSQL `inbox_message_keys.wamid` (replies); ClickHouse `message_events.message_id` (broadcasts) | Unique WABA + business phone-number ID + wamid |
+| Display order, unread, read watermark and revision | PostgreSQL | Per conversation |
+| Unfinished inbox work | Redis waiting list; PostgreSQL asset rows | Reply message IDs; `PENDING` asset state, `attempts` and `due_at` |
+| Incoming/outgoing attachment bytes | Private filesystem volume | Stable asset UUID used as object key |
+| Asset MIME, hash, size, state and source media ID | PostgreSQL `inbox_media_assets` | Asset UUID; content payload also references it |
+| Next send slot per number | Memory of the process holding the sender turn | Business `phone_number_id` |
+| Outside-window accepted inbox-template audience usage | ClickHouse `inbox_template_usage` | Internal message UUID and contact/destination identity |
+| Broadcast delivery history | Existing ClickHouse `message_events` | Broadcast/contact/provider IDs; existing APIs retain their vocabulary |
+| Live browser draft | React component memory | Per conversation; currently lost on page reload |
+| WhatsApp credentials | Existing connection configuration | Database connection row or environment; not put in webhook envelopes |
+
+PostgreSQL contains small operational records, not message text or binary attachments. It does contain identity/profile information, file metadata and bounded processing reasons; “no transcript” does not mean “no personal data.”
+
+A list preview is fetched from ClickHouse in a bounded batch and truncated to 200 characters. There is no PostgreSQL text-preview column. Search currently matches conversation profile name, phone and linked contact name; it is not message-body search.
+
+## 4. PostgreSQL: every inbox table
+
+Source: [inbox/model.py](../api/app/models/inbox.py). There are **13 `inbox_*` tables**, alongside the existing contact, connection, template, broadcast and user tables.
+
+UUID-like identifiers are stored as strings by the current models. Some IDs are random UUID4 values; others use deterministic UUID5 generation. Not every logical reference below is a database foreign key.
+
+### 4.1 Relationships
+
+```mermaid
+erDiagram
+    CONTACTS o|--o{ INBOX_CONVERSATIONS : "optional contact"
+    INBOX_CONVERSATIONS ||--o{ INBOX_MESSAGE_KEYS : "ordered messages"
+    INBOX_MESSAGE_KEYS o|--o{ INBOX_MEDIA_ASSETS : "optional owning message"
+```
+
+This is a logical relationship diagram. Actual foreign keys are declared for conversation/contact, key/conversation, and change/conversation. Asset/message links and several snapshot references are application-managed strings/IDs.
+
+### 4.2 `inbox_conversations`
+
+One row per current scoped customer thread. There is no message body here.
+
+| Columns | Meaning |
+| --- | --- |
+| `id` | Internal conversation UUID, derived from `(waba_id, phone_number_id, kind, value)` of the sender identity (`phone` or `opaque`). Finding a sender's conversation is a primary-key lookup; a transaction advisory lock on the identity serializes its creation |
+| `connection_id` | Connection-row ID at creation, if available; an informational snapshot, not the uniqueness key |
+| `waba_id`, `phone_number_id` | Business scope used to filter access |
+| `contact_id` | Nullable shared contact FK; contact deletion sets this reference to null |
+| `phone` | Verified-as-phone sender string with optional leading `+` removed; null for opaque identities |
+| `profile_name` | Initial profile/name used for conversation display; limited to 256 characters |
+| `last_message_id`, `last_activity_at` | Latest locally projected message reference and local activity time |
+| `last_inbound_at` | Greatest eligible valid inbound provider time used for the reply window |
+| `next_seq` | Highest assigned local display sequence |
+| `read_seq` | Shared read watermark |
+| `unread_count` | Count maintained by inbound projection and mark-read transactions |
+| `revision` | Monotonic change counter, incremented in PostgreSQL |
+
+The list index covers `(waba_id, phone_number_id, last_activity_at, id)`. The API orders activity and ID descending. Name/phone substring search has no dedicated inbox search index in this model.
+
+### 4.3 `inbox_message_keys`
+
+One operational row per logical bubble, retained as a tombstone after content expiry.
+
+| Columns | Meaning |
+| --- | --- |
+| `id` | Internal message UUID; inbound IDs are deterministic from scope + wamid |
+| `conversation_id` | Conversation FK |
+| `waba_id`, `phone_number_id` | Business scope |
+| `wamid` | Nullable provider message ID; incoming ID or the selected outgoing provider ID |
+| `direction` | `IN` or `OUT` |
+| `seq` | Null before projection; stable display sequence afterwards |
+| `projected` | Whether content has been made visible transactionally |
+| `expired` | Tombstone marker preventing content resurrection |
+| `provider_at` | Validated provider timestamp or null; outbound rows do not currently populate this field |
+| `created_at` | Inbound receipt time or outbound local creation time; content retention anchor |
+
+Unique `(waba_id, phone_number_id, wamid)` handles provider-ID deduplication when wamid exists. Outgoing staging can reserve several null wamids. Indexes cover `(conversation_id, seq)` and `(expired, created_at)`.
+
+The ClickHouse content address is derived from this row's scope, conversation and internal message ID. There is no separate body/content-reference blob in PostgreSQL.
+
+### 4.4 `inbox_media_assets`
+
+| Columns | Meaning |
+| --- | --- |
+| `id` | Stable asset UUID; deterministic for an incoming message, random for an upload |
+| `waba_id`, `phone_number_id` | Access/credential scope |
+| `message_id` | Optional indexed logical owning-message reference; not a SQL FK |
+| `provider_id` | Incoming provider media ID, when known; not a durable cache of every outgoing upload result |
+| `object_key` | Private local filename/key, normally the asset UUID |
+| `mime`, `kind`, `filename` | Validated/descriptive file metadata |
+| `checksum`, `size` | Expected/verified SHA-256 and byte count |
+| `state` | `PENDING`, `READY`, `FAILED` or `EXPIRED` |
+| `created_at` | Creation/retention time; normal outgoing reuse advances it to retain the new message's attachment |
+| `attempts`, `due_at` | Incoming download tries, and when the next may start; a claim pushes `due_at` five minutes out as its lease |
+
+There are no file bytes in this row. A cleanup index covers state/time. An outgoing upload can initially have no message association; normal staging associates it with a message.
+
+### 4.5 Existing tables the inbox reuses
+
+| Table | Inbox role |
+| --- | --- |
+| `contacts` | Global normalized phone identity and original creator/name |
+| `whatsapp_connections` | Deployment-wide WABA, business phone-number ID, credentials and connecting actor |
+| `templates` | Approval, language, name and components used to prepare/recheck template replies |
+| `opt_outs` | One consent row per WABA + phone. Only `suppressed` rows block; `keyword_at` (the latest STOP/START's provider time) stops a delayed older keyword overriding a newer one. A keyword START cannot clear a manual suppression |
+| `broadcasts` | Owner/WABA/number verification for quotes and statuses; chunk progress |
+| `users` | Authentication and sending actor |
+| `uploads` (and the upload's list in Redis) | Existing broadcast audience path; inbox does not create a new campaign recipient table |
+
+Existing broadcast content/history is not copied into `inbox_content` automatically.
+
+## 5. ClickHouse: content, events, raw history and usage
+
+Source: [inbox/storage.py](../api/app/repositories/inbox_storage.py), using [analytics/clickhouse.py](../api/app/core/clickhouse.py).
+
+Four new tables complement existing broadcast `message_events`.
+
+### 5.1 `inbox_content`
+
+| Column | Meaning |
+| --- | --- |
+| `waba_id`, `phone_number_id`, `conversation_id`, `message_id` | Scoped content identity |
+| `created_at` | Message retention anchor, `DateTime64(3, 'UTC')` |
+| `payload` | JSON serialized into a ClickHouse `String` |
+
+Engine: `ReplacingMergeTree`. Partition: `toYYYYMM(created_at)`. Sort key: `(waba_id, phone_number_id, conversation_id, message_id)`. TTL: `toDateTime(created_at) + INTERVAL 13 MONTH`.
+
+An incoming payload contains `type`, exact message element as `raw`, readable `text` summary and optional `asset_id`. Example:
+
+```json
+{
+  "type": "text",
+  "raw": {
+    "id": "wamid.EXAMPLE_IN",
+    "from": "15550000001",
+    "timestamp": "<provider timestamp>",
+    "type": "text",
+    "text": {"body": "Do you have this in blue?"}
+  },
+  "text": "Do you have this in blue?"
+}
+```
+
+An outgoing payload contains `type`, display `text`, the validated `request`, prepared `dispatch`, optional `reply_to` and `asset_id`. Template display text substitutes staged body parameters; complete prepared components remain in `dispatch`.
+
+The staged dispatch is not always the final wire request: an attachment's asset reference is replaced with an uploaded Meta media ID at dispatch, and attempt-specific callback data is added later. The exact final request is not separately snapshotted today.
+
+Retries can physically insert the same logical content more than once. Reads group by message ID and use `any(payload)`; PostgreSQL keys decide bubble uniqueness. This assumes content for one logical message remains immutable. ClickHouse background merging is not the unread/deduplication authority.
+
+### 5.2 `inbox_events`
+
+| Column | Meaning |
+| --- | --- |
+| Scope/conversation/message columns | Event destination |
+| `attempt_id` | Unused, always empty; kept because it is in the sort key |
+| `event_id` | Stable logical event identity |
+| `created_at` | Receipt/local event time, UTC millisecond precision |
+| `payload` | Complete callback item, provider outcome/response, local error or reaction data as JSON text |
+
+Engine: `ReplacingMergeTree`, monthly `created_at` partitions. Sort key includes scope, conversation, message, attempt and event IDs. TTL is 13 months.
+
+Message reads select the strongest status/error event by rank and event creation time, and separately select the latest reaction event. The complete event history is stored, but there is no dedicated public per-message event-history endpoint yet. Operational delivery state comes from send-intent/attempt coordination.
+
+### 5.3 `inbox_template_usage`
+
+`message_id`, `waba_id`, `phone_number_id`, nullable `contact_id`, `destination`, `created_at`.
+
+Accepted outside-window template sends add usage here. Engine: `ReplacingMergeTree`; monthly partitions; sort key `(waba_id, message_id)`; 13-month TTL.
+
+The daily audience estimator unions distinct broadcast contact identities with these inbox identities. Known contacts use a contact-ID identity, otherwise a phone identity. This is conservative local accounting, not authoritative portfolio billing: it cannot see external senders, and ambiguous acceptance can leave incomplete usage evidence.
+
+### 5.4 Storage confirmation and schema lifecycle
+
+Writes use `async_insert=1, wait_for_async_insert=1`; the caller waits for ClickHouse storage confirmation. UTC timestamps are serialized at millisecond precision. Query values use typed parameters rather than user text interpolated into SQL.
+
+Startup calls the shared ClickHouse initializer, which creates missing inbox tables alongside the existing broadcast schema. An unreachable ClickHouse does not prevent API startup. That is not a complete schema self-healing guarantee: inbox write helpers do not independently rerun schema initialization on every retry. Recovery when ClickHouse was absent during the first schema creation belongs in the remaining-work checklist.
+
+## 6. Private files and volumes
+
+The current `LocalObjects` implementation stores files beneath `INBOX_MEDIA_DIR`. Without Compose the default is `data/inbox-media` relative to the API working directory. Both Compose configurations set `/private-media` and mount the named `inbox_media` volume there.
+
+```text
+PostgreSQL asset:
+  id = <asset UUID>
+  object_key = <same UUID>
+  filename = invoice.pdf        # display/download metadata only
+
+Private volume:
+  /private-media/<asset UUID>   # actual bytes; no customer-supplied path
+```
+
+New directories use mode `0700`; committed files use `0600`. Transfers write a temporary file, flush and `fsync` it, atomically replace the deterministic destination, then `fsync` the directory. The database is updated after the file commit. A crash between those operations can leave a recoverable object/orphan rather than a second bubble.
+
+The API does not publish this directory as static content. A session-authenticated, business-scoped endpoint serves each asset. Documents use attachment disposition; other supported media can be inline. Responses set `nosniff`, `private, no-store` and a sandbox content-security policy.
+
+Every worker/API process accessing media must see the same volume. The current `LocalObjects` class is the storage implementation, not an implemented cloud-storage adapter. Independent hosts with separate local disks will not work correctly without additional storage work.
+
+## 7. Conversations, contacts and identities
+
+### 7.1 Business scope and one shared conversation
+
+The durable business boundary is `(waba_id, phone_number_id)`, not the user viewing the screen and not a particular connection-row ID. Conversation IDs are deterministic UUIDs derived from the scope and sender identity, so one identity has one conversation within that boundary. Reconnecting the same business/number can reuse its conversations; changing the active business makes the previous scope inaccessible through ordinary inbox endpoints.
+
+All authenticated users see the same active-business conversations and unread state. There is no per-agent inbox, assignment or private unread table. `sent_by` records who requested an outgoing message; it does not make that conversation private.
+
+`active_scope()` consults the authoritative connection record when database credentials are in use. Environment mode uses the configured environment scope. A stale settings mirror must not expose the previous database connection's conversations. Scope is checked on conversation access, media access, quote targets and callback routing.
+
+### 7.2 Phone normalization and automatic contact association
+
+Incoming phones must be a complete value matching an optional `+` followed by 7–15 ASCII digits. The `+` is removed for the normalized identity. The receiver does not apply a default country code or extract digits from arbitrary opaque identifiers.
+
+For a valid phone:
+
+1. Lock the scoped identity so concurrent deliveries cannot create separate conversations.
+2. Look up the shared contact by its normalized `phone_digits`.
+3. Reuse the contact without replacing its existing name with a webhook profile name.
+4. If missing, create it using the connected account's actor for provenance. In environment mode this requires `INBOX_CONTACT_ACTOR_ID` to identify an existing user.
+5. If no actor is available, keep the conversation's phone and message; leave `contact_id` empty rather than dropping the message.
+6. A later inbound from a phone whose conversation is still unlinked repeats steps 2–4, so senders first seen before an actor was configured are linked on their next message.
+
+An opaque sender gets a conversation without a phone/contact. Its raw sender value is preserved. Sending to that conversation is rejected until a usable destination exists. Verified linking of phone and alternate opaque identities and identity-change reconciliation are future work.
+
+### 7.3 Provider time and the reply window
+
+Incoming Unix timestamps are accepted for window calculations only when they are at least 1 January 2000 and no later than the receipt time. Invalid/future timestamps remain in the raw content but do not establish a valid `provider_at`. An older delivery cannot move `last_inbound_at` backwards.
+
+The implemented window is 24 hours after the latest eligible valid inbound timestamp. The current eligibility test excludes the literal kinds `system`, `reaction`, `unknown` and `unsupported`; it is **not yet an explicit allowlist of all verified user-interaction types**. That distinction matters for unfamiliar future webhook types.
+
+Opening a conversation from a contact, sending an outgoing message, marking read and receiving a delivery receipt do not open this window. Outside it, the composer requires an approved template. `can_reply` is advisory metadata derived from the phone/time; the sender still validates suppression, configuration, template status and feature gates.
+
+## 8. Webhook verification and durable acceptance
+
+### 8.1 Verification handshake
+
+`GET /webhooks/whatsapp` checks the configured verify token with a constant-time comparison, requires subscribe mode and returns the challenge as plain text. Invalid credentials return 403, an invalid/missing challenge returns 400, and missing configuration returns 503.
+
+### 8.2 Signed POST intake
+
+`POST /webhooks/whatsapp` streams a bounded body, defaults to a 4 MiB maximum, and requires `X-Hub-Signature-256: sha256=...`. The HMAC is calculated over the original bytes with the trusted configured app secret. There is no unsigned development bypass. The body cannot select its own verification secret or trusted business scope.
+
+After verification the endpoint publishes an envelope containing:
+
+| Envelope field | Purpose |
+| --- | --- |
+| Queue id (UUID) | Identifies this delivery across retries |
+| `received_at` | Server receipt time used for validation/retention |
+| SHA-256 digest | Detects envelope corruption |
+| Base64 body | Preserves the exact signed bytes |
+| `app_ref` | Currently the configured primary-app reference |
+| Trusted WABA/number | Processing boundary captured at intake |
+
+Access tokens and the app secret are not put in the envelope. A provider retry gets another queue id; deduplication is handled later with the scoped provider identifier.
+
+The queue is `webhook.ingress.v1`: durable, quorum type, persistent mandatory publications, publisher confirmations, reject-publish overflow, a default 1 GiB queue byte limit, no message TTL and no broker delivery-count limit (RabbitMQ doesn't count nack-requeues here). The worker counts tries in the envelope's `attempts` instead. Confirmation requires an explicit broker `Basic.Ack`, with a 10-second confirmation timeout. A single local RabbitMQ node still provides only one node's availability.
+
+```mermaid
+sequenceDiagram
+    participant Meta
+    participant API
+    participant PG as PostgreSQL
+    participant MQ as RabbitMQ
+    participant Worker
+    participant CH as ClickHouse
+    Meta->>API: Exact body + signature
+    API->>PG: Resolve trusted active scope
+    API->>API: Enforce size and verify HMAC
+    API->>MQ: Persistent envelope, mandatory publish
+    MQ-->>API: Publisher confirmation
+    API-->>Meta: 200 received + receipt_id (queue id)
+    MQ->>Worker: Deliveries (prefetch 500, taken as one batch)
+    Worker->>CH: Status rows for the whole batch (one insert)
+    Worker->>PG: Commit projection (one transaction)
+    Worker-->>MQ: ACK; a webhook to retry is first queued again with attempts + 1
+```
+
+The 200 response means RabbitMQ confirmed acceptance, **not** that the message is already visible. Broker unavailability/uncertain publication returns 503 so the provider can retry. Invalid signatures return 401; oversized bodies return 413. Intake also depends on PostgreSQL for active-scope lookup, and not every unexpected database failure is currently normalized into an explicit 503 response.
+
+## 9. Processing an incoming delivery
+
+### 9.1 Enumerate and process independently
+
+The ingress consumer reconnects to RabbitMQ as needed and processes envelopes in the background. It verifies the envelope digest, then walks entries, changes and their individual messages/statuses. Nothing is recorded about the webhook itself: every handler keys on Meta's identifiers, so applying an element a second time changes nothing.
+
+The webhooks waiting in the queue, up to 500, are processed together in one transaction: each element runs in its own savepoint, and the batch's status rows go to ClickHouse in one insert before the commit. If the batch as a whole fails, it is retried one webhook at a time so a single bad delivery is requeued alone. Scope must match the envelope's trusted WABA and, for message/status families, number.
+
+Value/type/key errors (malformed elements, unsupported families, foreign scope) are logged and skipped while valid neighbors commit. Any other element failure marks its webhook for retry: it is published again with `attempts` incremented, then the original is acknowledged. The whole webhook is reprocessed; its committed elements are no-ops. After ten tries it is dropped with an error log. A batch failing as a whole (PostgreSQL or ClickHouse unavailable) is nacked and requeued without counting a try, so an outage of any length loses nothing. Requeue delay is approximately two seconds; broker reconnect delay is approximately three seconds.
+
+### 9.2 One message, one projection
+
+For a message element the receiver:
+
+1. Resolves its scoped conversation/contact/identity.
+2. Takes a transaction advisory lock for `(WABA, number, wamid)`.
+3. Reserves/reuses the stable message key. An already projected or expired key is not projected again.
+4. Validates known structures and prepares a readable summary plus raw element.
+5. For incoming media, reserves a `PENDING` asset in the same element transaction; the media loop downloads it.
+6. Confirms the ClickHouse content write.
+7. Locks the conversation, assigns its next sequence, marks the key projected, updates activity/window, increments shared unread once and bumps the revision.
+8. Applies consent changes where relevant and commits element progress.
+
+The key reservation at step 3 is inside the PostgreSQL element transaction; it is not independently committed before ClickHouse. If ClickHouse succeeds and PostgreSQL rolls back, the retry uses the same deterministic IDs. Repeated physical ClickHouse rows do not make duplicate PostgreSQL bubbles or unread increments. A new delivery carrying the same scoped `wamid` also resolves to the existing key.
+
+For a known expired key, replay must not restore old content or create a new bubble. Unsupported content is retained as raw content with a readable placeholder rather than silently discarded. Text, button/list/interactive summaries, media captions/filenames, location information and placeholders for contacts/orders/system content are supported; this is not a full renderer for every WhatsApp rich-content family.
+
+### 9.3 Delivery, template and consent handling
+
+Statuses first try inbox-message correlation. Otherwise the worker preserves broadcast delivery handling in the existing `message_events` storage. A broadcast status does not create an inbox conversation by itself. A status matching neither an inbox attempt nor a broadcast is for a message OpenPing didn't send; it is logged and skipped.
+
+Template status, quality, category and component changes still call the existing template handlers. Component fetching has a five-request budget per processing attempt and a five-second timeout; inability to fetch safely leaves retryable work. The existing template handlers' lookup by Meta template ID needs a further all-family scope audit; the document does not claim every template handler performs an additional WABA predicate.
+
+Consent commands are exact, case-normalized whole phrases:
+
+| Suppress | Resume automated consent |
+| --- | --- |
+| `STOP`, `STOP PROMOTIONS`, `UNSUBSCRIBE`, `OPT OUT` | `START`, `SUBSCRIBE` |
+
+`opt_outs.keyword_at` keeps the latest keyword's validated provider time to prevent an older START undoing a newer STOP. An invalid-time START is ignored; an invalid-time STOP still applies, timed at receipt. START does not remove a manually imposed opt-out. Ordinary inbound questions do not clear suppression. The current consent parser requires an ASCII-digit sender; aligning its handling of a leading `+` with the conversation normalizer remains work.
+
+## 10. Message order, shared unread and revisions
+
+### 10.1 Sequence is display order
+
+Every projected message receives a strictly increasing sequence within its conversation under a row lock. Both incoming and outgoing messages occupy this sequence. It reflects durable local projection order, not a promise that delayed provider timestamps are displayed chronologically. Provider and creation times are retained separately.
+
+`last_activity_at` is a local activity timestamp used to sort the conversation list. `last_message_id` points at the latest projected message. Status/media changes bump the revision and notify browsers, which reload the latest page so the existing bubble updates.
+
+### 10.2 Shared read watermark
+
+`read_seq` is one monotonically increasing watermark for the whole team. A read request is clamped to `next_seq`, cannot move the watermark backwards, and recomputes unread from projected incoming keys beyond that watermark. Every projected incoming key currently counts, including reaction/system placeholders; outgoing messages do not increment unread.
+
+```mermaid
+sequenceDiagram
+    participant A as Agent A
+    participant API
+    participant PG as Conversation lock
+    participant In as Incoming worker
+    participant B as Agent B
+    A->>API: Read through sequence 10
+    API->>PG: Lock, advance read_seq, recount unread
+    PG-->>API: Commit shared read + revision
+    In->>PG: Lock and project incoming sequence 11
+    PG-->>In: unread_count increases once
+    B->>API: Poll conversation changes
+    API-->>B: read_seq 10, message 11 remains unread
+```
+
+Read and inbound projection serialize on the conversation lock. If the inbound arrives first, a read through an older sequence still leaves it unread. If the read arrives first, the later inbound increments unread after that commit.
+
+The provider read acknowledgement is separate: after the commit, a background task tries once to acknowledge the latest eligible incoming provider message at or below the shared watermark. Local read state is committed before that external request and remains useful if Meta is unavailable; a failed acknowledgement is logged, not retried. This is not a guarantee that the provider has acknowledged every preceding message individually.
+
+### 10.3 Conversation revisions
+
+`changed()` flushes pending work, atomically increments the database revision with `UPDATE ... RETURNING`, and sends a PostgreSQL notification that is delivered after commit. Nothing records what changed: a notified or reconnecting browser reloads the latest page of messages and merges it into what it already shows. A status change on a message older than that page shows after the conversation is reopened.
+
+## 11. Creating an outgoing reply
+
+### 11.1 Request validation
+
+The reply endpoint validates a typed body with unknown fields forbidden. Supported types are text, template, image, audio, video, document, sticker and reaction, subject to feature gates.
+
+Text is nonempty and at most 4,096 characters. Image/video/document captions are at most 1,024 characters; audio/sticker/reaction/template messages do not accept text captions. Template variables must satisfy the existing broadcast-variable schema, be finite JSON and fit the 16,384-character serialized bound. Attachments require an asset; reactions require a target. These are implemented input checks, not a claim that every account/provider contract has been live-certified.
+
+Before staging, checks include active scope/configuration, destination, suppression, feature flag, local reply window or approved same-WABA template, scoped quote target and usable attachment. The same relevant conditions are rechecked at dispatch.
+
+### 11.2 Staging
+
+```mermaid
+sequenceDiagram
+    participant UI
+    participant API
+    participant CH as ClickHouse
+    participant PG as PostgreSQL
+    participant R as Redis
+    participant MQ as RabbitMQ
+    UI->>API: Reply
+    API->>CH: Store content + prepared dispatch snapshot, QUEUED event
+    API->>PG: Commit OUT key, projected bubble
+    API->>R: Add message ID to the number's waiting list
+    API->>MQ: Reply job for the number
+    API-->>UI: 202 message_id + QUEUED
+```
+
+The request is validated and its dispatch prepared first, so missing template values or other request errors return 422/409 without writing anything. The content and QUEUED event go to ClickHouse before the key commits, so a visible reply always has both; if ClickHouse is down, nothing is created and the request returns 503. If Redis can't take the reply, it is recorded FAILED ("could not be queued") and the request returns 503. A lost RabbitMQ job is harmless: maintenance publishes another while replies are waiting. The sender's user ID is kept in the content snapshot. A media asset is linked to the message and its retention timestamp refreshed.
+
+For templates, the staged dispatch includes the prepared template components and the visible text after variable filling. The sender compares this against a freshly prepared template at dispatch and fails locally if the approved content has changed. The final wire request later adds the callback token and provider media ID, so the stored prepared dispatch is not a separate byte-for-byte final HTTP request archive.
+
+### 11.3 UNKNOWN and operator resends
+
+After a failed submission the draft stays in the composer. Sending again creates a new message, so a request that reached the server before the error can be sent twice.
+
+An UNKNOWN provider outcome is never automatically retried as a new send. An operator may intentionally create a **separate** message using `resend_of` and `confirm_duplicate_risk=true`; the server validates that the original's strongest event is UNKNOWN and that it belongs to the same conversation. The current UI offers this for text. The original remains part of the record.
+
+## 12. Dispatch and statuses
+
+### 12.1 Dispatch gates and the point of ambiguity
+
+Replies are sent by the number's RabbitMQ consumer, the same single-active consumer that runs broadcasts, while it holds the shared per-number sender turn. It runs on a reply job, and before every broadcast slice. It takes waiting replies oldest first (Redis `LMOVE` from `waiting` to `sending`), so replies on a number go out in order.
+
+For each, it loads the retained content, revalidates the destination/window/suppression/connection/template/asset, checks outside-window template allowance, prepares any provider media upload, reserves the pacing slot, and refreshes/revalidates the conversation after the pacing wait. Local policy rejection fails without contacting Meta, with the reason shown. An exhausted known daily allowance fails the reply with that reason; an unknown allowance does not itself block sending. A dependency failure before the Meta call (ClickHouse, PostgreSQL, a transient media-upload error) puts the reply back at the end of the waiting list and stops this run; the next job or maintenance nudge tries again.
+
+Immediately before the message POST, the sender records an `IN_FLIGHT` event. The provider request includes:
+
+```text
+biz_opaque_callback_data = inbox:v1:<conversation_id>:<message_id>
+```
+
+Once Meta's outcome is recorded the reply leaves Redis. Only the turn's holder sends, so a reply still in `sending` when a holder starts was interrupted mid-call: it is recorded UNKNOWN and never sent again.
+
+The current implementation uses Graph `v21.0`; this work does not silently upgrade it. The message HTTP client has a 15-second timeout. A media upload occurs before the IN_FLIGHT event and is not the message-send acceptance boundary.
+
+### 12.2 Acceptance and monotonic receipts
+
+```mermaid
+sequenceDiagram
+    participant Sender
+    participant CH as ClickHouse
+    participant Meta
+    participant WH as Webhook worker
+    participant PG as PostgreSQL
+    Sender->>CH: IN_FLIGHT event
+    Sender->>Meta: Send message + callback token
+    Meta->>WH: Early READ with same callback token
+    WH->>CH: Persist READ event
+    WH->>PG: Bind provider ID on the message key
+    Meta-->>Sender: HTTP success + provider ID
+    Sender->>CH: Persist ACCEPTED result
+    Note over CH: READ outranks ACCEPTED, so the thread still shows READ
+```
+
+An HTTP success with a provider message ID means ACCEPTED. SENT, DELIVERED and READ require corresponding callbacks. Success without an ID is UNKNOWN. The state rank used to protect stronger evidence is:
+
+```text
+QUEUED < IN_FLIGHT < UNKNOWN < ACCEPTED < SENT < FAILED < DELIVERED < READ
+```
+
+FAILED ranks above SENT, while an actual later DELIVERED/READ can correct a failure summary. This is an evidence precedence rule, not the chronological order of every send. A reply's state is its strongest ClickHouse event under this rank; nothing about it is kept in PostgreSQL.
+
+Callbacks validate conversation/message membership, scope and recipient when supplied; callbacks from before attempts were dropped carry a fifth, ignored part. Callback data names the message, so a receipt matches even when it arrives before the HTTP response. Without callback data the scoped `(WABA, number, wamid)` on the outgoing message key is used; a status with neither is logged and skipped. `PLAYED` is preserved as an event but is not promoted to READ by the status rank.
+
+### 12.3 Definite rejection versus uncertain acceptance
+
+| Outcome | Operational treatment |
+| --- | --- |
+| Valid success with provider ID | ACCEPTED; store the wamid on the message key |
+| Explicit Meta 4xx rejection with error code, except HTTP 408 | FAILED, shown with Meta's error; the agent can send again. Throttles are not retried |
+| Timeout, transport failure, HTTP 5xx, success without ID, uncertain response | UNKNOWN; no automatic second message request |
+| A reply left in Redis `sending` (crash mid-call) | Record UNKNOWN; do not resend automatically |
+| Failure writing result after provider call | Left in `sending`; the next run records UNKNOWN, never a second send |
+
+A reply leaves Redis only after its outcome event is confirmed in ClickHouse. If recording fails, the `sending` marker provides the ambiguity guard on recovery. A ClickHouse outage can delay recording UNKNOWN, but must not turn that send into an automatic retransmission.
+
+The UI distinguishes ACCEPTED from SENT. SENT shows one grey tick, DELIVERED two grey ticks and READ two blue ticks. The database preserves fuller error payloads than the current generic UI summary consistently exposes.
+
+## 13. Sharing the sender with broadcasts and tests
+
+### 13.1 One turn and pacing budget per number
+
+Chat, broadcast and template-test sends use a PostgreSQL session advisory lock derived from the sender number. Only one holder services that number at a time across processes; different numbers have separate turns. Unlock runs in a shielded cleanup path.
+
+Within that turn, the holder's in-memory limiter (`pacing.RateLimiter`) spaces sends:
+
+```text
+reserved_at = max(now, next_at)
+next_at = reserved_at + 1 / effective_messages_per_second
+wait until reserved_at
+```
+
+Only the turn's holder sends from the number, so the slot isn't shared. A restart starts from now, and a new holder's first send isn't spaced from the previous holder's last; neither exceeds Meta's limit in practice. Incoming webhook traffic does not consume this outgoing pacing.
+
+Current capability defaults use a fixed 90% headroom:
+
+| Capability | Effective default | Default concurrency calculation |
+| --- | --- | --- |
+| Standard 80/s | 72/s | `ceil(72 × 0.25) = 18` |
+| Business-app or no capability response: 20/s | 18/s | `ceil(18 × 0.25) = 5` |
+
+Configured rate/concurrency caps can lower these. Capability results are cached for 600 seconds. A response with an unrecognized throughput level falls back to the standard 80/s base, whereas no capability response uses the conservative 20/s base; neither automatically enables a 1,000/s tier. The 90% factor is currently code, not a separate environment knob.
+
+### 13.2 Bounded campaign slices
+
+```mermaid
+flowchart LR
+    A[Claim shared number turn] --> W{Caller path}
+    W -->|Broadcast chunk| B[Send waiting inbox replies from Redis]
+    B --> C[Run bounded broadcast chunk]
+    C --> P[Persist campaign progress]
+    P --> D[Release number turn]
+    W -->|Inbox reply job| I[Send waiting inbox replies from Redis]
+    I --> D
+    W -->|Template test| T[Run synchronous test send]
+    T --> D
+```
+
+Each broadcast workflow step (`send_chunk`) is one slice. A normal slice is bounded by `min(BROADCAST_CHUNK_SIZE, max(1, int(rate × INBOX_BROADCAST_SLICE_SECONDS)))` messages (chunk size default 500). At the default one-second target and standard budget that is 72 messages. Before a campaign slice it sends the number's waiting inbox replies when replies are enabled.
+
+This is a **message-count bound**, not a guaranteed one-second wall-clock latency. Provider latency, database work and retry batches can stretch the turn; existing retry batches can include up to 500 entries. The retained smoke test is evidence for one workload, not a universal interactive latency guarantee.
+
+Between slices the number's turn is released, so chat is serviced between them; a second campaign on the same number waits (checking every second) until the first finishes. Progress uses compare-and-set updates, the step heartbeats to Temporal (a dead worker's step is retried after 30 seconds), and `_send_one` checks suppression again after pacing before its provider call. See [broadcasts](broadcast.md).
+
+Template tests use the same number turn and pacing and return a busy response if unavailable. They retain their synchronous API; they are not queued inbox replies. Existing broadcast recovery/history are preserved rather than rewritten into chat messages.
+
+### 13.3 Daily template audience accounting
+
+Outside-window inbox template acceptance contributes to the existing local audience-limit calculation, alongside accepted broadcast contacts. This prevents the two local send paths from ignoring each other's known usage. It cannot observe sends performed outside OpenPing, and uncertain acceptance/identity changes need further accounting reconciliation. Meta remains authoritative about the actual account/portfolio limit.
+
+## 14. Attachments from receipt to download
+
+### 14.1 Supported local formats and bounds
+
+These are the current application's limits, not a substitute for verifying the intended Graph version/account:
+
+| Kind | Maximum bytes | Allowed MIME/container and additional checks |
+| --- | --- | --- |
+| Image | 5 MiB | JPEG or PNG; header signature. Outgoing uploads must also be 8-bit RGB/RGBA: PNG IHDR bit depth 8 with colour type RGB/RGBA; JPEG frame header 8-bit precision with 3 components (CMYK, grayscale, 12-bit and frameless files are rejected). Incoming media is not held to this rule |
+| Audio | 16 MiB | AAC, AMR, MPEG audio, MP4 audio, Ogg; no video; AAC/AMR-NB/AMR-WB/MP3/Opus codecs; Ogg requires Opus header |
+| Video | 16 MiB | MP4 or 3GPP; exactly one H.264 video stream and at most one AAC audio stream |
+| Document | 100 MiB | Plain text, PDF, legacy Word/Excel/PowerPoint, OpenXML Word/Excel/PowerPoint; corresponding signature checks |
+| Sticker | 100 KiB | Static WebP, 512 × 512, no audio; animated WebP is rejected |
+
+Type detection examines the first 4,096 bytes. Audio/video/sticker stream checks use `ffprobe` with a 15-second timeout. OpenXML validation currently verifies a ZIP signature, not the full internal document structure; text checks reject null bytes in the inspected prefix, not all possible invalid text. There is no malware scanner, transcoder or full archive-content validator.
+
+### 14.2 Incoming attachment pipeline
+
+```mermaid
+sequenceDiagram
+    participant WH as Webhook worker
+    participant PG as PostgreSQL
+    participant CH as ClickHouse
+    participant MW as Media worker
+    participant Meta
+    participant Disk as Private volume
+    participant API
+    participant UI
+    WH->>PG: Reserve PENDING asset
+    WH->>CH: Message snapshot with asset_id/caption
+    WH->>PG: Project message and commit
+    UI->>API: Read thread
+    API->>PG: Read message/asset keys
+    API->>CH: Read retained message content
+    API-->>UI: Bubble visible, media PENDING
+    MW->>Meta: Get fresh media metadata/URL
+    Meta-->>MW: URL, MIME, size, checksum
+    MW->>Disk: Stream bounded bytes to temporary file
+    MW->>MW: Validate length, hash, type and codecs
+    MW->>Disk: Flush, fsync, atomic commit
+    MW->>PG: READY + metadata + conversation revision
+    UI->>API: Poll changes
+    API->>PG: Read revision and READY metadata
+    API-->>UI: Same bubble, READY asset
+    UI->>API: Authenticated download by asset UUID
+    API->>PG: Check login scope and asset state
+    API->>Disk: Read private object
+    API-->>UI: Protected file response
+```
+
+The browser never receives the provider token or a permanent unauthenticated storage URL. It accesses both history and private objects through the API.
+
+Retrieval requires that the original asset's WABA/number is still the active connection. It resolves fresh metadata using the provider media ID on each attempt, rather than assuming the old media URL remains valid. The URL must use HTTPS, port 443 if specified, no username, and an approved hostname suffix under `facebook.com`, `fbsbx.com` or `whatsapp.net`. Redirects are not followed.
+
+The download streams in 64 KiB chunks with a 60-second HTTP timeout and 10-second connect timeout. It enforces actual size while streaming, compares any declared size, checks SHA-256 against webhook/provider values (hex or Base64), and validates the local format. Only after committing the file does the worker mark the asset READY and publish a revision.
+
+Temporary failures set the asset's `due_at` for another try, up to ten. Permanent validation/provider failures, or exhausted ordinary retries, mark the asset FAILED and update its existing bubble. Disabling media leaves incoming assets pending while the message/caption remains viewable. Authorized users can explicitly retry a FAILED incoming asset with a provider ID; there is no corresponding general outgoing-preparation retry endpoint.
+
+### 14.3 Outgoing upload and send
+
+`POST /inbox/media?kind=...` accepts authenticated multipart data only when media is enabled. Middleware bounds parsing as well as the later file copy: at most two active uploads per API process, a body allowance of the kind's byte limit plus 64 KiB for multipart overhead, and both declared/streamed body checks. Busy uploads return 429; oversize returns 413.
+
+The API copies bounded chunks, computes the checksum, validates format/codecs, atomically stores the private file, then creates a READY unlinked asset row and returns its UUID. A file name is display metadata, reduced to its basename and truncated; it cannot choose the object path.
+
+The later message request references `asset_id`. It must be READY, of the selected kind, in the same business scope, and, if already linked, in the same conversation. At dispatch the server uploads the private bytes to `/{phone_number_id}/media` and uses the returned provider ID in the message payload. It does not send a public application URL. That provider upload result is not durably cached for reuse by every later attempt.
+
+An unused upload expires after a day. A normally staged message links the asset and advances its retention anchor. Concurrent expiry/transfer cases need additional hardening before claiming complete attachment lifecycle safety.
+
+### 14.4 Download behavior
+
+`GET /inbox/media/{asset_id}` requires login and the active business scope, even when rendered in an `<img>`, `<audio>` or `<video>`. Existing READY downloads are not disabled merely by switching off new media processing.
+
+| Asset condition | Response |
+| --- | --- |
+| Foreign scope or unknown UUID | 404 |
+| PENDING or FAILED | 409 with state |
+| EXPIRED | 410 |
+| READY but private file missing | 503 |
+| READY with file | Authenticated file response with protected headers |
+
+Stable asset IDs survive API restarts because metadata is in PostgreSQL and bytes are on the named volume. Recovery still depends on preserving **both** stores.
+
+## 15. Quoted replies, broadcast context and reactions
+
+### 15.1 Local quotes
+
+An outgoing `reply_to` is an internal message ID. The server requires a projected, unexpired target in the same conversation and business scope with a provider ID, then sends the provider context ID. An incoming quote's `raw.context.id` is resolved through scoped message keys. If retained content exists, its stored text is shown; otherwise a clear original-unavailable label is used.
+
+The current UI's outgoing quote display is simpler than the resolved incoming quote representation. It does not yet provide a complete retained quote snapshot/card for all content families.
+
+### 15.2 Broadcast reply context
+
+A quoted provider ID is looked up first in the conversation's message keys, then in ClickHouse `message_events`, which every broadcast send records with its `message_id`, `broadcast_id` and the text actually sent. A `bloom_filter` skip index on `message_id` keeps this lookup off a full scan; parts written before the index existed are scanned. A status without callback data matches an inbox reply through `inbox_message_keys.wamid`.
+
+If an incoming context matches a broadcast, the thread can show its campaign name and sent text **only to its owner**, with matching WABA. Shared inbox membership does not reveal another user's private campaign metadata. Other users see a generic original-unavailable label.
+
+Since the broadcast sender records each recipient's rendered text (header, body, footer; a media header as `[image]` etc.) on its own `message_events` row (`text`), `GET /inbox/conversations/{id}/messages` also returns `broadcasts`: the contact's latest 50 broadcast sends among the number's latest 200 broadcasts, with that text, send time and strongest status. The thread shows them between messages by time; the campaign name follows the owner-only rule above. Buttons are not part of the recorded text.
+
+Broadcasts sent before the text was recorded have no snapshot. Therefore the inbox deliberately says the original sent text is unavailable. Rendering today's template with today's contact variables would not prove what was originally sent. Exact historical quotes require a new snapshot path for future broadcasts, plus explicit behavior for old history.
+
+### 15.3 Reactions
+
+An incoming reaction can write a reaction event against a known scoped target in the same conversation, publish a revision and refresh that target bubble. The incoming reaction element also receives its own incoming message projection/unread increment. Hydration returns the latest reaction payload for a target; it does not aggregate a full set by reacting actor or robustly model removals/reordering.
+
+Outgoing reactions are behind `INBOX_REACTIONS_ENABLED`. They use the selected target's provider ID and emoji, with a current local rule requiring a target `provider_at` within 30 days. The UI action currently offers a thumbs-up.
+
+This is incomplete: outgoing message keys do not populate `provider_at`, so the eligibility rule rejects those targets even if the UI exposes the action. Account/version-specific reaction rules, target timestamp handling and the full reaction model must be validated and completed before enabling this feature broadly.
+
+## 16. The API
+
+Paths below are API paths. By default the frontend calls them through its `/api` proxy, for example `/api/inbox/conversations` in the browser; `VITE_API_URL` can override that base. Authentication uses the application's existing session cookie.
+
+### 16.1 Inbox endpoints
+
+| Method/path | Request/pagination | Result and important behavior |
+| --- | --- | --- |
+| `GET /inbox/conversations` | `q` ≤ 200 characters; `unread`; optional cursor; `limit` default 50, max 100 | Active-scope metadata, preview, flags, next cursor; can return metadata when history is unavailable |
+| `POST /inbox/conversations` | `{ "contact_id": 123 }` | Start/reuse a shared-contact conversation; does not open the 24-hour window |
+| `GET /inbox/conversations/{cid}/messages` | `before_seq` ≥ 1; limit default 50, max 100 | Ascending page of latest eligible keys, hydrated content/events/media/quotes, conversation, `before_seq`, `through_seq`, revision |
+| `POST /inbox/conversations/{cid}/read` | `{ "through_seq": 12 }`, nonnegative | Advance shared watermark, recount unread, coalesce provider-read work |
+| `POST /inbox/conversations/{cid}/messages` | Typed send body | 202 with stable `message_id` and state `QUEUED` |
+| `POST /inbox/media?kind=image` | Multipart `file` | 201 with READY private asset UUID; feature-gated |
+| `GET /inbox/media/{asset_id}` | Asset UUID | Scoped authenticated file response |
+| `POST /inbox/media/{asset_id}/retry` | Failed incoming asset UUID | 202, reset/requeue media work and publish revision |
+
+Conversation list cursors encode WABA, number, last activity and conversation ID. They are scope-validated and use descending `(last_activity_at, id)` keyset pagination. Search escapes SQL wildcard characters and matches profile name, phone and linked contact name. It is not full-text message search. Activity changes can move rows between list pages; the client reconciles by ID.
+
+Message pagination uses the PostgreSQL sequence, not a ClickHouse offset. Only projected keys are visible. Expired/missing content returns a readable unavailable placeholder; database keys can outlive the content. Main hydration failures return 503; quote hydration has additional reads outside that initial error wrapper, so not every downstream failure is yet normalized identically.
+
+A representative text submission is:
+
+```http
+POST /inbox/conversations/<conversation-id>/messages
+Content-Type: application/json
+Cookie: <application session cookie>
+
+{"type":"text","text":"Thanks, we received your request.","reply_to":"<optional-message-id>"}
+```
+
+`reply_to` may be omitted. Do not replace a key when retrying an uncertain HTTP submission. Templates use `type: "template"`, `template_id` and validated `variables`; attachments use their kind plus `asset_id` and an allowed caption; reactions use `type: "reaction"`, `reply_to` and `emoji`.
+
+### 16.2 Webhook endpoints
+
+| Method/path | Protection | Behavior |
+| --- | --- | --- |
+| `GET /webhooks/whatsapp` | Verify-token handshake | Return provider challenge |
+| `POST /webhooks/whatsapp` | HMAC + size bound + trusted scope | 200 only after confirmed broker publication |
+
+### 16.3 Error vocabulary
+
+| HTTP status | Typical inbox meaning |
+| --- | --- |
+| 401 | Missing login, or invalid webhook signature |
+| 403 | Failed handshake token |
+| 404 | Unknown/foreign conversation or asset; missing contact |
+| 409 | Disabled feature, closed window, suppression, body/key conflict, unusable asset or retry state |
+| 410 | Expired attachment |
+| 413 | Webhook or media request too large |
+| 422 | Invalid body, cursor, key, quote, asset parameters or media validation |
+| 429 | Upload slots busy; shared sender unavailable for a synchronous test |
+| 503 | Broker confirmation failure, unavailable history/file, a reply that couldn't be stored or queued, or missing required configuration |
+
+This is a guide to explicit handlers; it is not a claim that every unexpected dependency exception has a normalized public error. The remaining-work section includes that audit.
+
+## 17. The frontend
+
+### 17.1 Conversation list and thread
+
+`/dashboard/inbox` is linked in the dashboard navigation and supports the existing mail shortcut. The desktop layout has list/thread panes; mobile uses a back action between them. Users can search, filter unread, page conversations, start a contact conversation and load earlier messages.
+
+The initial thread page is 50 messages, with additional sequence-based pages. Incoming/outgoing styles, readable unsupported placeholders, media controls/downloads, quote labels, status indicators and shared unread badges are rendered from hydrated API results. React escapes text rather than injecting provider HTML.
+
+Starting a conversation currently offers only the first 100 shared contacts. Template selection initially fetches the first 200 approved templates. Those selectors do not implement complete server-side search/pagination, and initial selector fetch errors can be silently ignored. Loaded thread history accumulates in browser memory without virtualization or a fixed cap.
+
+### 17.2 Composer
+
+When enabled, the composer supports text in the local service window, approved-template fallback, an attachment picker, quoted replies and the gated reaction action. Server-side validation remains authoritative even when a control looks available.
+
+Text drafts and pending request/key pairs live in component `useRef` maps by conversation. Network retry reuses the frozen request/key and prevents editing that pending submission until retry/discard. Quote/template/asset selections are not all preserved consistently when changing conversations, and a reload loses these maps.
+
+UNKNOWN text messages offer an explicit duplicate-risk confirmation before making a separate resend request. Media retry only works for the failed incoming-download state accepted by the server; the current generic failed-media action needs clearer UI eligibility. Detailed nested provider errors are not consistently surfaced.
+
+### 17.3 Live updates and reconnects
+
+`WS /inbox/live` uses the existing HTTP-only session cookie. The handshake
+checks Origin and account access; active sockets recheck JWT expiry, account
+existence, and the connected WABA/number every 15 seconds.
+
+`changed()` publishes a PostgreSQL notification in the same transaction as
+the conversation revision. Each API process has one dedicated LISTEN
+connection and fans out invalidations only to sockets in that WABA/number.
+Notifications contain no message content. A bounded queue coalesces bursts;
+the browser reloads the latest page to get the changed bubbles.
+
+| Concern | Behavior |
+| --- | --- |
+| New messages, statuses, media, reactions, shared read | Socket invalidation refreshes the list and selected thread |
+| Initial connection / reconnect | `ready` reloads the latest page; if it doesn't join what is shown, it replaces it |
+| Live transport | Heartbeats every 15 seconds; browser reconnects with backoff up to 30 seconds plus jitter |
+| Hidden / offline tab | Close the socket; reconnect and reconcile on return |
+| WebSocket unavailable | List/thread HTTP fallback at 10/3 seconds, backing off on failures |
+| Healthy connection | 60-second HTTP sweep catches changes outside the notification path |
+| Shared mark-read | Visible selected thread near the bottom, with a 250 ms settling delay |
+
+Sending still uses the HTTP POST endpoint. WhatsApp delivery uses
+Meta HTTP APIs and webhooks; the WebSocket is between the browser and OpenPing.
+The UI shows Live, Connecting, Reconnecting, or Offline. Mark-read still uses
+visibility/bottom heuristics rather than exact per-bubble viewport observation.
+
+Vite forwards WebSocket upgrades under `/api`. Production app proxies must
+forward `/api/inbox/live` to backend `/inbox/live` with upgrade support and
+preserve the session cookie. Set `FRONTEND_URL` or explicit `CORS_ORIGINS` for
+a separate frontend origin. The webhook-only Caddy hostname intentionally
+exposes neither the inbox HTTP API nor this socket. PostgreSQL LISTEN requires
+a session connection, not a transaction-pooled connection.
+
+Transport checks: `api/tests/inbox/test_inbox_websocket.py` uses a fresh
+`openping_tests_ws_*` database; `pnpm --dir frontend test:inbox-live` covers
+browser connection, heartbeat, visibility, and reconnect behavior.
+
+## 18. Workers, claims and recovery
+
+### 18.1 Processes and loops
+
+API lifespan starts four top-level background tasks: send-queue consumer (inbox reply jobs), contact-import consumer, webhook consumer and inbox scheduler. Broadcasts run in the Temporal worker (`flow-worker`). The inbox scheduler creates these child loops per API process:
+
+| Loop | Work |
+| --- | --- |
+| Two media loops | Incoming retrieval; sleep while media is disabled |
+| One maintenance loop | Bounded cleanup, and a new reply job for any number with replies still waiting, approximately every 60 seconds |
+
+Webhook ingress uses RabbitMQ prefetch 500, consumed as batches. These are bounded local concurrency defaults, not a cluster-wide four-delivery/two-media limit.
+
+### 18.2 Finding and claiming work
+
+There is no job table:
+
+- **Sends:** the number's Redis waiting list, sent by its RabbitMQ consumer on a reply job and before each broadcast slice (section 12.1). Only the turn holder sends, so a reply it finds in `sending` was interrupted and becomes UNKNOWN.
+- **Downloads:** the earliest due `PENDING` asset, claimed with `FOR UPDATE SKIP LOCKED`; the claim adds an attempt and moves `due_at` five minutes ahead before the download starts, so a dead worker's claim is picked up again.
+
+A download has no lease heartbeat: one longer than five minutes can be claimed twice. Both write the same object key and the result is only applied while the asset is still `PENDING`. Multi-process and long-transfer fencing need further fault testing.
+
+### 18.3 Deferral, retry and restart
+
+Worked loops wait about 50 ms; idle loops wait about 500 ms. Disabled media loops sleep one second. Replies on a number go out in the order they were sent, except that one put back after a dependency failure goes to the end of the line. A failed download waits `2^attempts` seconds, at most five minutes.
+
+A reply whose preparation fails permanently (local policy, unusable attachment) is FAILED with the reason. A dependency failure before the Meta call puts it back at the end of the waiting list; after the call, a recording failure leaves it in `sending`, so the next run records UNKNOWN rather than sending again. Downloads retry up to ten times; a permanent or tenth failure marks the asset FAILED and publishes a revision.
+
+| Interruption point | Recovery behavior |
+| --- | --- |
+| Before confirmed webhook publication | Endpoint has not promised durable processing; provider retry remains necessary |
+| After confirmation, before commit | Persistent broker delivery remains available |
+| After inbound content, before projection commit | Stable scoped IDs prevent an extra logical bubble |
+| After one batch element commits | The retried webhook reapplies it as a no-op |
+| After outgoing content, before the key commits | No message exists; orphan ClickHouse rows expire with the 13-month TTL |
+| After the key commits, before Redis takes it | Recorded FAILED ("could not be queued"); the request returns 503 |
+| After Redis takes it, before the RabbitMQ job | Maintenance publishes a reply job within a minute |
+| After a reply moves to `sending`, before known outcome | UNKNOWN recovery; no automatic resend |
+| After private file commit, before READY commit | Retry can recover; orphan cleanup handles unreferenced objects |
+| During a claimed download | Claimed again after its five-minute `due_at`; applied only while still `PENDING` |
+
+These are the intended implemented boundaries. They do not replace testing actual process kills, storage failures and multi-process timing across every boundary.
+
+## 19. Retention and deletion
+
+### 19.1 Policy and mechanisms
+
+| Data | Current policy/mechanism | Important boundary |
+| --- | --- | --- |
+| `inbox_content`, `inbox_events`, `inbox_template_usage` | ClickHouse 13-calendar-month TTL from each row's creation time | Physical deletion is asynchronous; readers also bound content age |
+| Message keys | Mark expired after 13 calendar months; retain rows | Tombstones prevent old provider IDs from creating new bubbles on replay |
+| Linked attachment bytes | Delete after asset retention anchor exceeds 13 calendar months; mark EXPIRED | Normal outgoing linking refreshes anchor; lifecycle races need tests |
+| Unlinked uploads | Delete after one day | Prevent abandoned uploads remaining for 13 months |
+| Orphan private files | Delete objects older than one day with no asset row | Bounded scan currently lacks a continuation cursor |
+
+Content retention uses the inbound receipt/local outbound creation anchor, not an untrusted future provider timestamp. Event TTL is anchored to each event, so a late event can outlive the original content. PostgreSQL expiration and file cleanup run in bounded maintenance passes, not a single giant delete transaction.
+
+### 19.2 Bounded cleanup and remaining lifecycle work
+
+Each pass considers up to 200 message keys, 100 assets and 1,000 changes. The orphan scan checks at most the first 500 directory entries; without a scan cursor, a large directory can repeatedly hide later orphans.
+
+Cleanup does not currently emit conversation revisions for key/asset expiration. An already loaded bubble can therefore show its old content/state until it is rehydrated; the download endpoint still enforces EXPIRED. Expiration refresh needs explicit coverage alongside media-completion refresh.
+
+Minimal keys, conversations and consent rows do not all have a complete deletion/compaction policy. Their growth and personal-data footprint require explicit decisions. The system has no complete conversation-erasure endpoint or defined backup erasure workflow. A 13-month TTL is not an immediate legal-erasure guarantee.
+
+## 20. Permissions and failure behavior
+
+### 20.1 Access boundaries
+
+Ordinary inbox/list/thread/read/send/media endpoints require login, but OpenPing has no roles: the one user is the workspace admin and can do everything.
+
+Conversation and media endpoints validate the active WABA/number. Local quotes must belong to the same conversation. Inbound messages/statuses must match the trusted intake scope, and callback targets must match their stored scope/attempt. Broadcast-name exposure additionally respects the campaign owner.
+
+Raw operator access is intentionally more powerful and can expose customer content from retained earlier scopes. Current controls do not implement per-team queues, private notes, granular send approval or per-agent thread visibility.
+
+### 20.2 Dependency failure matrix
+
+| Failure | Current effect |
+| --- | --- |
+| PostgreSQL unavailable | Scope resolution, read/write APIs, work claims and send coordination fail; no claim of broker-only intake independence |
+| RabbitMQ unavailable/full/uncertain confirm | Webhook intake returns explicit 503 for publication failures; no acknowledged in-memory-only fallback |
+| ClickHouse unavailable during receive | Confirmed ingress remains queued/retried; content is not projected before its write confirms |
+| ClickHouse unavailable during conversation list | Return PostgreSQL metadata with `content_unavailable`; previews may be absent |
+| ClickHouse unavailable during main thread hydration | Explicit 503 rather than pretending the thread is empty |
+| ClickHouse unavailable during reply staging | Nothing is created and the request returns 503; no invented content |
+| ClickHouse unavailable after a provider request | The Redis `sending` marker protects against automatic resend; the next run records UNKNOWN |
+| Private volume unavailable/missing object | Upload/retrieval fails or file download returns 503; metadata alone cannot restore lost bytes |
+| Invalid/expired provider token | Local UI/health can work while provider operations fail; requires credential correction |
+| Malformed batch element | Log and skip that element; preserve successful neighbors |
+| Connection changes | Ordinary access hides old scope; original-scope media cannot silently use the new business credentials |
+
+Secrets are not intentionally included in broker envelopes or public media URLs. Content and error storage still contains customer information. Authentication and a private volume are access controls, not at-rest encryption or a complete privacy/backup policy.
+
+## 21. Configuration, startup and operations
+
+### 21.1 Configuration reference
+
+See [the API environment example](../api/.env.example) and [settings](../api/app/core/settings.py). Relevant configuration is:
+
+| Setting | Default/example | Purpose |
+| --- | --- | --- |
+| `DATABASE_URL` | PostgreSQL async URL | Operational records, locks and unfinished work |
+| `CLICKHOUSE_URL` | ClickHouse HTTP URL | Content/events/raw/history; Compose overrides service hostname |
+| `RABBITMQ_URL` | AMQP URL | Durable ingress and existing broadcast/import transport |
+| `META_CREDENTIALS_SOURCE` | `auto` | Select environment or connected database credentials; `environment` and `database` are explicit modes |
+| `META_WABA_ID`, `META_PHONE_NUMBER_ID` | Account-specific | Environment-mode business scope |
+| `META_ACCESS_TOKEN` | Secret | Provider operations in environment mode |
+| `META_APP_SECRET` | Secret | Signed webhook verification |
+| `META_WEBHOOK_VERIFY_TOKEN` | Secret | Subscription handshake |
+| `META_GRAPH_VERSION` | `v21.0` | Implemented Graph version; validate before changing |
+| `INBOX_CONTACT_ACTOR_ID` | Unset | Existing user to attribute auto-created contacts in environment mode; without it, environment-mode senders are not linked to contacts |
+| `INBOX_REPLIES_ENABLED` | `false` | Enable accepting/dispatching inbox reply work |
+| `INBOX_MEDIA_ENABLED` | `false` | Enable new upload and incoming media-worker processing |
+| `INBOX_REACTIONS_ENABLED` | `false` | Additional outgoing-reaction gate |
+| `INBOX_MEDIA_DIR` | `data/inbox-media`; Compose `/private-media` | Private object root shared by API/worker processes |
+| `INBOX_BROADCAST_SLICE_SECONDS` | `1` | Target used to derive normal campaign slice size |
+| `WEBHOOK_MAX_BYTES` | `4194304` | Maximum signed POST body |
+| `WEBHOOK_QUEUE_MAX_BYTES` | `1073741824` | Declared ingress queue capacity |
+| `WEBHOOK_BATCH_SIZE` | `500` | Webhooks taken from RabbitMQ at once (prefetch) and processed in one transaction |
+| `BROADCAST_RATE_LIMIT`, `BROADCAST_CONCURRENCY` | `0` | Existing optional caps for sender pacing/concurrency |
+| `VITE_API_URL` | `/api` | Frontend build-time API base; defaults to the same-origin proxy |
+| Session/JWT/cookie/origin settings | Deployment-specific | Existing authentication and browser API access |
+
+Settings are loaded by the application process; environment-file edits need a process/container recreation to take effect. RabbitMQ queue properties are declarations: changing a configured capacity/type does not imply an existing differently declared queue will be transparently migrated.
+
+`DEFAULT_COUNTRY_CODE` is relevant to contact import, not permission to invent a number for a phone-less webhook sender. The existing MM Lite setting belongs to the provider/broadcast integration; it is not evidence of a complete inbox capability/pricing engine.
+
+### 21.2 Startup and additive schema changes
+
+The normal startup sequence is:
+
+1. Register SQLModel tables and run PostgreSQL initialization under the existing boot advisory lock. Missing inbox tables are created; existing tables receive additive changes.
+2. Initialize existing and inbox ClickHouse tables without deleting broadcast history. Failure is logged and does not fail the whole API startup.
+3. Load/validate the selected WhatsApp connection and perform existing sender-number backfill.
+4. Start broadcast, import, inbox and webhook tasks.
+5. Serve the API and frontend; maintenance handles retention.
+
+This is the repository's startup schema workflow, not a newly introduced independently versioned migration service. Review backups/schema changes before production rollout. Preservation of broadcast history is a required regression boundary.
+
+Development uses [docker-compose.yml](../docker-compose.yml). Webhook deployment uses [deployment/compose.webhook.yml](../deployment/compose.webhook.yml). Both mount the private `inbox_media` volume. The webhook deployment's existing public proxy policy still applies: the inbox belongs behind the authenticated application origin; publishing the webhook URL alone does not expose the full dashboard.
+
+Typical local startup from the repository root:
+
+```bash
+docker compose up -d --build
+docker compose ps
+docker compose logs --tail=100 api
+```
+
+Starting services can validate credentials read-only, but does not authorize a live message exchange. Do not remove named volumes to “restart” the app: PostgreSQL, ClickHouse, broker backlog and media each carry durable state needed for recovery.
+
+### 21.3 Rollout order
+
+1. **Receive/view:** leave replies/media/reactions false. Configure a valid signed subscription, durable broker, database/history and running consumers. Verify one signed inbound, duplicate handling and shared read behavior.
+2. **Replies:** after sender-coordination/recovery checks and a separately authorized account exchange, enable replies. Verify text in-window, approved template outside-window, quotes, callback ordering and UNKNOWN handling.
+3. **Media:** verify shared-volume persistence, backup/restore, disk headroom, codec tooling and authenticated access before enabling media. Pending incoming media can then be processed.
+4. **Reactions:** keep disabled until the version-specific contract and the known target/model gaps are addressed and verified.
+
+The milestones describe rollout gates, not proof that all acceptance work is complete merely because the modules exist.
+
+### 21.4 Health and useful operational observations
+
+`/health` confirms the API process answers. `/health/analytics` returns an explicit ClickHouse status in a 200 response; an HTTP 200 alone is not proof that history is reachable. The dashboard returning HTML also does not prove login, provider credentials or background processing works.
+
+For read-only troubleshooting, inspect the following without changing waiting replies:
+
+- RabbitMQ ready/unacknowledged deliveries, consumer count, reject/confirm failures and disk capacity.
+- Webhook worker logs: skipped elements, retries and webhooks dropped after ten tries.
+- Replies waiting or being sent per number in Redis, and PENDING/FAILED downloads.
+- ClickHouse availability, insert/query latency, table growth and TTL/delete backlog.
+- Asset state counts, private-volume capacity, missing-file errors and failed media validations.
+- Campaign slice progress and interactive latency.
+
+For example, these count waiting work without changing it:
+
+```text
+redis-cli LLEN openping:inbox:<phone_number_id>:waiting
+redis-cli LRANGE openping:inbox:<phone_number_id>:sending 0 -1
+```
+
+```sql
+SELECT state, count(*) AS assets, min(due_at) AS earliest_due
+FROM inbox_media_assets
+WHERE state IN ('PENDING', 'FAILED')
+GROUP BY state;
+```
+
+There is not yet a complete metrics/alerts package or recovery screen for these observations. API logs use error categories in several paths, while retained content/events contain more detail.
+
+### 21.5 Last local startup evidence
+
+On 20 October 2026 the local five-service Compose stack was started successfully. API health, analytics health, frontend home/inbox route and frontend API proxy answered successfully; unauthenticated inbox API access returned 401. The ingress consumer was active, its queue empty, and `ffprobe` was installed.
+
+That startup also reported **Meta error 190: invalid/expired access token** for the environment-selected credentials. Therefore that check establishes local service availability, not a working live provider exchange. Repair/revalidate the intended account credentials before live verification. This dated observation may change after configuration is corrected; no credential values are recorded here.
+
+Later the same day the token was replaced (another short-lived user token, not a System User token) and the API recreated: startup validation passed and the live exchange in [22.4](#224-live-account-exchange-20-october-2026) followed. A temporary token expires within hours; production needs a non-expiring System User token.
+
+## 22. What has actually been tested
+
+### 22.1 Retained automated evidence
+
+The reports are retained alongside the earlier rollout notes:
+
+| Artifact | Evidence |
+| --- | --- |
+| [52 inbox assertions](Messaging/verification/inbox-checks-2026-10-20.json) | Each named assertion and pass result |
+| [Regression/frontend/Compose summary](Messaging/verification/inbox-validation-2026-10-20.json) | 15 passing regression suites; 38 broadcast-consumer assertions; frontend build, TypeScript and inbox ESLint; both Compose configurations |
+| [Mixed workload smoke report](Messaging/verification/inbox-smoke-2026-10-20.json) | Measured synthetic campaign, interactive/query/confirmation timings, sampled backlog and Python RSS |
+
+Inbox checks use isolated PostgreSQL, ClickHouse and RabbitMQ, temporary private media and mocked/blocked Meta calls. They cover:
+
+- Signed acceptance, byte preservation, broker failure, duplicate/restarted delivery and one visible bubble/unread increment.
+- Partial malformed batches, existing contact-name preservation, new contact provenance, opaque senders, invalid future time and foreign scope.
+- Shared monotonic read behavior and later-arrival protection.
+- Concurrent dispatch and a single automatic provider request.
+- Early READ, later SENT, callback-less wamid matching, existing-bubble revisions and old five-part callback correlation.
+- Closed-window text rejection, approved-template fallback, dispatch-time recheck, throttles failing without a resend and UNKNOWN recovery without resending.
+- Bounded private upload/download, MIME spoof rejection, incoming streaming, checksum failures/retry and media revision refresh.
+- Reaction target refresh, suppression ordering, connection changes, replay deduplication, scoped broadcast context/private campaign metadata.
+- Stale campaign generation protection, processed raw cleanup, expired-message tombstones and explicit history-unavailable responses.
+
+The regression suites cover contact parsing/sharing, templates/payload mapping, broadcasts/APIs/consumer recovery, media, pacing, duplicate sends, webhook reliability/logging, connection handling and ClickHouse schema preservation. The frontend evidence is build/type/lint validation, not a full real-browser end-to-end accessibility/device suite.
+
+### 22.2 The measured smoke workload
+
+The retained run used a 1,000-recipient synthetic campaign, a 10 ms mocked provider response and eight interleaved chat requests:
+
+| Measurement | Recorded result |
+| --- | --- |
+| Campaign calls | 1,000; zero duplicate campaign calls |
+| Elapsed run | 18.11 seconds |
+| Interactive dispatch | 8 samples; p50 819.95 ms; p95/max 1,318.74 ms |
+| List/thread queries | 16 samples; p50 30.77 ms; p95/max 54.48 ms |
+| Broker confirmations | 20 samples; p50 1.46 ms; p95/max 17.94 ms |
+| Maximum sampled webhook backlog | 20 |
+| Remaining send jobs at finish | 0 |
+| Peak Python-process RSS | 123.54 MiB |
+| Configured concurrency boundaries | Webhook prefetch 500 (batches); two media workers; 72-message normal broadcast slice |
+| Production capacity validated | **False** |
+
+These small sample counts, mocked latency and Python-only memory figure must remain attached to the results. They exclude browser polling delay, real provider variance, and PostgreSQL/ClickHouse/RabbitMQ memory. They do not demonstrate 1,000/s sends, 3,300 events/s ingestion, six-million-recipient mixed operation or 500 simultaneous agents.
+
+### 22.3 Reproducing isolated checks
+
+The harnesses enforce specific test database names and deliberately reset those test tables. Prepare the isolated databases/services first; do not substitute operational data. From the repository root, with the API environment installed:
+
+```bash
+DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/openping_tests_inbox \
+  PYTHONPATH=api api/.venv/bin/python -m tests.inbox.test_inbox
+DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/openping_tests_inbox_load \
+  PYTHONPATH=api api/.venv/bin/python -m benchmarks.benchmark_inbox --contacts 1000
+```
+
+See [test_inbox.py](../api/tests/inbox/test_inbox.py) and [benchmark_inbox.py](../api/benchmarks/benchmark_inbox.py) for isolation, dependency setup and report behavior. Increase dataset size only with measured resource budgets and preserve machine/service configuration with results. The checks above were run for the implementation; this documentation update does not claim a new runtime test run.
+
+### 22.4 Live account exchange (20 October 2026)
+
+Run against the development Compose stack with `META_CREDENTIALS_SOURCE=environment`, Graph `v25.0`, Meta's test business number (`+1 555-629-5575`) and one consenting tester phone. The public callback was ngrok → [dev_webhook_relay.py](../api/scripts/dev_webhook_relay.py) → API, which exposes only `/webhooks/whatsapp`.
+
+| Check | Result |
+| --- | --- |
+| Verify handshake through the public URL | 200 with the configured token; 403 with a wrong token |
+| Unsigned/badly signed POST | 401 |
+| Same signed bytes posted twice | Two receipts, one conversation, one bubble, unread 1 |
+| Real inbound: 5 texts (4 within ~5 s) and 1 JPEG | Six messages projected, sequences 1–6 in arrival order, nothing skipped |
+| Contact association | Linked to the existing shared contact; no duplicate contact |
+| Shared read | Watermark advanced to 6, unread 0; provider read acknowledgement jobs `DONE` on first attempt |
+| Image while `INBOX_MEDIA_ENABLED=false` | Message visible, asset `PENDING` ("Attachment: pending" in the UI) |
+| Enable media + recreate API | Pending asset downloaded on first attempt: `READY`, 211,629 bytes, valid 1280×720 JPEG; `media` revision published so the open thread re-renders the image |
+| Download | 401 without login; 200 `image/jpeg` directly and through the frontend `/api` proxy |
+| Enable replies; quoted text reply to the image | 202 `QUEUED` → `IN_FLIGHT` → `ACCEPTED` → `DELIVERED` within ~6 s; payload carried `context.message_id` of the quoted wamid |
+| Outgoing image: text bytes named `.png` | 422 at upload |
+| Outgoing image: 16-bit RGB PNG (before fix) | Upload 201, Meta `ACCEPTED`, then failure callback `131053 Media upload error` ("supported are … 8 bit/channels"); bubble `FAILED` |
+| Outgoing image: same 16-bit PNG (after fix) | 422 "PNG images must be 8-bit RGB or RGBA for WhatsApp" before any provider call |
+| Outgoing image: 8-bit RGB PNG with caption | 201 upload → `QUEUED` → `IN_FLIGHT` → `ACCEPTED` → `DELIVERED` within ~6 s |
+| `INBOX_CONTACT_ACTOR_ID=41` + recreate; signed inbound from a sender first seen without an actor | Existing unlinked conversation linked to a new contact created by user 41 |
+| Closed window (local `last_inbound_at` set 25 h back, restored afterwards) | Conversation `can_reply=false`; free text 409 "The 24-hour reply window is closed. Choose an approved template." |
+| Template with missing header/button values (before fix) | 422, but a `STAGING` intent and spinning stage job remained and blocked every later reply in the conversation |
+| Same request (after fix) | 422 with no reservation; zero `STAGING` intents |
+| Approved utility template `openping_test_order_update` with header, body and URL-button values | `ACCEPTED` → `DELIVERED`; rendered bubble text shows filled variables |
+| Stage job orphaned by an API hot reload | Reclaimed after its five-minute claim expired and finished `DONE` |
+
+The closed window was simulated locally because the tester's real window was open; this exercises OpenPing's gate and the template path, not Meta's own outside-window rejection of free text (error 131047), which needs a number with no inbound for 24 hours.
+
+A read job for a synthetic (never-existing) wamid failed permanently with a Meta error once the token was valid; that is the expected definite-rejection path, not a defect.
+
+Not exercised live: Meta's own outside-window enforcement, outgoing audio/video/document/sticker, reactions, UNKNOWN recovery, restart during a send, and any capacity target.
+
+Fixed during this pass: a broadcast paused mid-chunk recorded contacts stopped by the pre-dispatch lease fence as `UNKNOWN`, so Resume skipped them although nothing was sent; they are now requeued for retry. `test_inbox.py` and `test_broadcast_consumer.py` now pin the database credential source so a developer `api/.env` in environment mode cannot change their scope. Outgoing PNG uploads are now rejected unless they are 8-bit RGB/RGBA (Meta's stated image rule), instead of failing only after a provider send; incoming media is not subject to this rule. Outgoing JPEG uploads are checked the same way: the marker segments are walked to the frame header, which must declare 8-bit precision and 3 components, so CMYK, grayscale and 12-bit JPEGs get a 422 before any send. Real baseline, progressive, large-APP-segment and phone-camera JPEGs were accepted by the running API; CMYK and grayscale were rejected. Grayscale is rejected because Meta's stated rule lists only RGB/RGBA. All 17 regression suites and 54 inbox checks pass after these fixes.
+
+## 23. Where the code is
+
+| Responsibility | Source |
+| --- | --- |
+| Operational records, indexes and uniqueness | [inbox/model.py](../api/app/models/inbox.py) |
+| Scope, identity, contact association, projection and revision helpers | [inbox/service.py](../api/app/services/inbox.py) |
+| ClickHouse inbox content/event/archive access | [inbox/storage.py](../api/app/repositories/inbox_storage.py) |
+| ClickHouse schema including existing broadcasts | [analytics/clickhouse.py](../api/app/core/clickhouse.py) |
+| Staging, dispatch, callback correlation | [inbox/sender.py](../api/app/workers/inbox_sender.py) |
+| Redis waiting list for replies | [inbox/pending.py](../api/app/core/inbox_pending.py) |
+| Shared sender turn | [inbox/coordinator.py](../api/modules/inbox/coordinator.py) |
+| Media downloads, read acknowledgements, reply-job nudges and cleanup | [inbox/worker.py](../api/app/workers/inbox_worker.py) |
+| Private file storage, upload/download, media validation/retrieval | [inbox/media.py](../api/app/utils/inbox_media.py) |
+| Multipart parsing admission and byte bounds | [inbox/upload_guard.py](../api/modules/inbox/upload_guard.py) |
+| Inbox API and history hydration | [inbox/route.py](../api/app/routers/inbox.py) |
+| WebSocket delivery across workers | [inbox/realtime.py](../api/app/workers/inbox_realtime.py), [browser connection](../frontend/src/lib/inbox-live.ts) |
+| Signed webhook intake and publication | [webhooks/controller.py](../api/app/controllers/webhooks.py) |
+| Idempotent per-element receiver | [webhooks/worker.py](../api/app/workers/webhook_worker.py) |
+| Provider HTTP client and Graph payloads | [whatsapp/client.py](../api/app/core/whatsapp_client.py) |
+| Connection resolution and environment mode | [whatsapp/connection.py](../api/app/core/whatsapp_connection.py) |
+| Broadcast slice scheduling/claim generations | [broadcasts/consumer.py](../api/app/workers/broadcast_consumer.py) |
+| Broadcast sender integration/fencing | [broadcasts/sender.py](../api/app/workers/broadcast_sender.py) |
+| Capability defaults and headroom | [broadcasts/pacing.py](../api/modules/broadcasts/pacing.py) |
+| Shared local audience accounting | [broadcasts/allowance.py](../api/modules/broadcasts/allowance.py) |
+| PostgreSQL startup schema lifecycle | [db/session.py](../api/app/core/db.py) |
+| API startup/background tasks/router wiring | [main.py](../api/app/main.py) |
+| Settings and rollout gates | [settings.py](../api/app/core/settings.py), [.env.example](../api/.env.example) |
+| Main inbox UI, local response types and request helper | [inbox/index.tsx](../frontend/src/routes/dashboard/inbox/index.tsx) |
+| Operator receipt UI | [inbox/events.tsx](../frontend/src/routes/dashboard/inbox/events.tsx) |
+| Shared browser API base URL | [api.ts](../frontend/src/lib/api.ts) |
+| Dashboard navigation | [app-sidebar.tsx](../frontend/src/components/app-sidebar.tsx) |
+| Development and webhook deployment volumes | [docker-compose.yml](../docker-compose.yml), [compose.webhook.yml](../deployment/compose.webhook.yml) |
+| Integration checks and synthetic benchmark | [test_inbox.py](../api/tests/inbox/test_inbox.py), [benchmark_inbox.py](../api/benchmarks/benchmark_inbox.py) |
+
+## 24. What remains to complete the inbox
+
+The code covers the three milestone areas, but the following work prevents calling the inbox fully verified and operationally complete. Fixes below are identified from current implementation boundaries; they are not features silently assumed to exist.
+
+### 24.1 First: make the intended account work and prove the live flow
+
+- [x] Correct the invalid/expired environment credential observed at the last local startup, or select the intended database connection, then validate WABA/number/permissions. *(Done on Meta's test number with a short-lived token; a System User token is still needed for anything durable.)*
+- [ ] Perform a **separately authorized** live inbound/reply exchange on the intended account and Graph version. Verify signature/subscription, text, outside-window approved template, exact callback fields/order, quotes, shared local read and provider read acknowledgement. *(Done on the test number, see [22.4](#224-live-account-exchange-20-october-2026): signature/subscription, text, quoted reply, approved template under a locally closed window, delivery, shared read and provider read acknowledgement. Meta's own 131047 rejection with a genuinely closed window and the intended production account remain.)*
+- [ ] Verify incoming/outgoing supported media, private download after restart, caption/codec/size behavior and static stickers using that account. *(Incoming JPEG retrieval, authenticated download and outgoing PNG image with caption verified; other formats, restart persistence and stickers remain.)*
+- [ ] Keep reactions disabled until their version-specific contract is verified and target/model gaps below are fixed.
+- [ ] Enable rollout flags in receive → reply → media → reaction order with retained evidence and a rollback procedure. A healthy dashboard must not be treated as successful provider validation.
+
+**Exit evidence:** retained account/version test results without secrets, real messages/receipts correlated once, restart evidence, and an explicit record of which features are enabled.
+
+### 24.2 Finish staging, coordination and ambiguous-outcome recovery
+
+- [ ] Test attachment expiry against reused attachment references.
+- [ ] Persist pending client request keys/bodies and complete drafts through reload/reconnect, or provide a server-backed recovery flow that lets users recover an uncertain submission safely.
+- [ ] Test process kills and multiple API processes across every commit boundary, long pacing waits, broker confirmation uncertainty, file/metadata handoffs and five-minute download claim expiry. Add lease renewal/fencing where the evidence shows it is needed.
+- [ ] Recheck active credentials/scope and rollout-state transitions at the final dispatch boundary, including a connection changed during a pacing wait. Decide whether to retain a separate exact final provider-request snapshot.
+- [ ] Expand callback permutation tests: early/late delivered/read, result-write outages and wamid binding.
+- [ ] Reconcile uncertain template acceptance and audience identities conservatively; document limits for external/portfolio activity. Add operator handling for account/template holds instead of assuming a complete automatic resume engine exists.
+- [ ] Normalize dependency errors consistently, including quote hydration, PostgreSQL intake failures and incomplete staging. Make schema initialization recover after ClickHouse was unavailable during first startup.
+
+**Exit evidence:** no automatic duplicate provider request after ambiguous outcomes, no invisible permanent FIFO blockage, consistent event/bubble state, and recovery proven under actual fault injection.
+
+### 24.3 Complete identity, window, consent and reaction rules
+
+- [ ] Define a verified allowlist of inbound user-interaction types that open/extend the window. Unknown future kinds should not gain permission accidentally.
+- [ ] Reconcile verified phone/opaque identities and identity changes without inventing numbers or merging unrelated customers.
+- [ ] Align consent sender normalization, including leading `+`; define operator resolution for uncertain timestamp order while preserving manual suppression.
+- [ ] Audit every webhook family and template handler for business-scope isolation, including reconnect/replay cases.
+- [ ] Fix outgoing reaction eligibility for outgoing targets, establish a reliable timestamp basis, and validate provider rules for age, emoji/removal and target availability.
+- [ ] Represent reactions by actor with removal/reordering semantics rather than a single latest payload. Decide whether reaction/system items should create their own unread bubbles.
+- [ ] Keep animated stickers unsupported unless validation, limits, UI and account/version tests are implemented deliberately.
+
+**Exit evidence:** scoped identity/rule tests, no window extension by unsupported types, no consent regression from reordered data, and tested reaction eligibility/state behavior.
+
+### 24.4 Finish retained context and UI recovery
+
+- [ ] Store immutable actual-sent snapshots for future broadcasts so quoted historical text can be exact. Preserve honest unavailable labels for older unsnapshotted sends.
+- [x] Reset expired revision cursors and drain `has_more` pages on catch-up.
+- [ ] Expand real-browser reconnect/focus/read race coverage.
+- [ ] Preserve text/template/quote/attachment drafts consistently; paginate/search contact and template selectors and surface fetch errors.
+- [ ] Bound accumulated browser history and add virtualization where measured thread size requires it.
+- [ ] Improve structured content/quotes, detailed provider-error display and media-retry eligibility. Verify mobile, keyboard, screen-reader and real-browser session/download behavior.
+- [x] Add WebSocket invalidations backed by transactional PostgreSQL notifications across workers and durable-cursor catch-up.
+
+**Exit evidence:** old bubbles refresh reliably after long offline periods, selectors cover the full dataset, uncertain sends can be recovered, and memory/accessibility behavior is measured.
+
+### 24.5 Finish media, retention, audit and operational tooling
+
+- [ ] Add an object-storage implementation before distributing API/workers across hosts with separate disks. Verify backup/restore of files and metadata together.
+- [ ] Test concurrent cleanup/download/upload/retry and storage-outage races; publish expiration changes to open threads and add a continuation cursor for orphan scans. Validate long-media download/range behavior and disk-full admission.
+- [ ] Add stronger document/container validation, malware inspection and global upload/storage quotas if required by the deployment's accepted file policy. Current prefix checks are not those features.
+- [ ] Define minimal-tombstone, metadata-compaction, erasure and backup retention policies for keys, receipt metadata and consent. Preserve deduplication while reducing retained personal data.
+- [ ] Provide a waiting-reply recovery console, queue-age and failure alerts, storage/TTL monitoring, and per-number latency/throttle visibility.
+
+**Exit evidence:** restore/failure drills, predictable cleanup over a large directory/dataset, usable incident tooling and an agreed retention/erasure policy.
+
+### 24.6 Measure the actual capacity gates
+
+The specification's targets remain targets. The 1,000-contact smoke run does not close these items:
+
+| Required measurement | Proposed gate/workload |
+| --- | --- |
+| Retained dataset | 10 million messages, 100,000 conversations, cross-month duplicates and hot-thread skew |
+| Mixed campaign | Six-million-contact synthetic campaign with concurrent chat, callbacks, media and restart/replay |
+| Ingress | 300 events/s baseline, 3,300/s stretch, realistic batches, 2× bursts and outage backlog drain |
+| Agents/reads | 50 then 500 active agents; latest/deep list/thread p95 ≤ 500 ms under status/reconnect churn |
+| Interactive reply latency | Eligible dispatch p95 ≤ 2 seconds during campaign work when capacity is available; report provider latency separately |
+| Resource limits | Per-process and total PostgreSQL/ClickHouse/RabbitMQ/browser memory, CPU, WAL, disk, raw/content/event amplification and retention cost |
+| Durability | Duplicate correctness and loss protection during storage/broker/API failure and recovery at the measured rate |
+
+Measure before optimizing. Potential bottlenecks visible in the current design include per-element receipt progress writes, individual ClickHouse HTTP clients/inserts (now also one per reply state) and cumulative browser history. Tune batching, pooling, indexes, worker counts and admission only with durability/idempotency regression coverage. Publish the tested hardware, payload distribution, replication, queue depth, resource budget and failure conditions with every capacity claim.
+
+### 24.7 Later product extensions
+
+Assignment, open/resolved workflows, internal notes, labels, canned replies, bots, groups/calls and coexistence workflows are not implemented by this shared inbox. They are separate product decisions rather than evidence that the existing receive/send paths have been verified. Complete the durability, live-provider, lifecycle and operational gates above before expanding scope.
+
+## 25. Status summary: not complete yet
+
+**The inbox is not complete.** Core receive and reply paths work and were live-tested on 20 October 2026 on Meta's test number ([22.4](#224-live-account-exchange-20-october-2026)), but the items below are still untested, unfinished or unsafe for production. Details for each are in [section 24](#24-what-remains-to-complete-the-inbox).
+
+### 25.1 Working and live-tested
+
+- Signed webhook intake, duplicate delivery handling and per-element processing.
+- Incoming text and image, in order, linked to shared contacts (including late linking).
+- Shared unread/read watermark and provider read acknowledgement.
+- Text replies, quoted replies, approved-template reply under a closed 24-hour window.
+- Incoming image download and authenticated viewing; outgoing image with caption.
+- Upload rejection of images Meta would fail (16-bit/non-RGB PNG; CMYK, grayscale, 12-bit JPEG).
+- Request errors (for example missing template values) no longer leave a blocking `STAGING` reservation.
+
+### 25.2 Needed before production use
+
+- [ ] Replace the short-lived access token with a non-expiring System User token.
+- [ ] Move from Meta's test number to the intended production account and Graph version, then repeat the [22.4](#224-live-account-exchange-20-october-2026) checks there.
+- [ ] Replace the ngrok tunnel with a stable public HTTPS webhook endpoint.
+- [ ] Record which rollout flags are enabled in each environment, with a rollback procedure.
+
+### 25.3 Not yet tested live
+
+- [ ] Meta's own outside-window rejection of free text (error 131047), using a number with no inbound for 24 hours.
+- [ ] Outgoing audio, video, document and sticker messages.
+- [ ] Incoming formats other than JPEG (PNG, audio, voice notes, video, documents, stickers).
+- [ ] Media download after an API restart and after a volume backup/restore.
+- [ ] UNKNOWN send outcome and its operator resend flow.
+- [ ] Reactions (`INBOX_REACTIONS_ENABLED` must stay off until verified).
+
+### 25.4 Unfinished implementation
+
+- [ ] Reactions: target eligibility, per-actor model, removal semantics.
+- [ ] Verified allowlist of inbound types that open the 24-hour window; phone/opaque identity reconciliation.
+- [ ] JPEG/PNG checks cover outgoing images only; documents are signature-checked, with no malware scan or quotas.
+- [ ] Media storage is a local volume (one host only); no object storage.
+- [ ] No lease heartbeat for downloads longer than five minutes.
+
+### 25.5 Not yet tested for failures
+
+- [ ] Process kills at every commit boundary, and multiple API processes competing for the same downloads and sender.
+- [ ] RabbitMQ, ClickHouse, PostgreSQL and private-volume outages during receive and send.
+- [ ] Disk-full, concurrent cleanup/download/upload races, and connection changes during a pacing wait.
+
+### 25.6 Frontend gaps
+
+- [ ] Drafts, pending submissions, quotes and attachment selections are lost on reload.
+- [ ] Contact picker shows only the first 100 contacts, template picker the first 200; fetch errors can be silent.
+- [x] Drain change-feed pages and reset clients behind expired revisions.
+- [ ] Thread history grows in memory without a cap or virtualization.
+- [ ] No real-browser, mobile, keyboard or screen-reader testing.
+- [x] WebSocket push with reconnect, heartbeats, and HTTP fallback.
+
+### 25.7 Operations, retention and audit
+
+- [ ] Waiting-reply recovery console, queue-age and failure alerts, per-number latency/throttle visibility.
+- [ ] Erasure, backup-retention and compaction policy for keys, receipts and consent records.
+- [ ] Orphan-file scan continuation cursor; expiry changes are not pushed to open threads.
+
+### 25.8 Capacity not measured
+
+- [ ] 10 million retained messages and 100,000 conversations.
+- [ ] Webhook ingestion at 300 events/s (baseline) and 3,300 events/s (stretch), with bursts and backlog drain.
+- [ ] 50, then 500, active agents with list/thread p95 ≤ 500 ms.
+- [ ] Interactive reply p95 ≤ 2 s during a six-million-contact campaign.
+- [ ] Memory, CPU, disk and WAL budgets for PostgreSQL, ClickHouse, RabbitMQ and the browser.
+
+Only the 1,000-contact mocked smoke run in [22.2](#222-the-measured-smoke-workload) exists today; it is not a capacity claim.
