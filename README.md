@@ -147,9 +147,6 @@ Compose supplies container-network URLs for PostgreSQL, RabbitMQ, ClickHouse,
 and Redis. The localhost URLs in the example environment file are for
 processes running directly on the host.
 
-PostHog product analytics for the frontend are optional and off by default. See
-the [frontend guide](frontend/README.md#product-analytics-optional).
-
 After editing `api/.env`, recreate the backend services to load the values:
 
 ```bash

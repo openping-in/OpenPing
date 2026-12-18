@@ -2,7 +2,6 @@ import { allTemplates } from "@/lib/all-templates"
 import { useEffect, useRef, useState } from "react"
 import { Link, useNavigate, useRouteContext, useRouterState } from "@tanstack/react-router"
 
-import { resetAnalytics } from "@/lib/analytics"
 import { API } from "@/lib/api"
 import { Logo } from "@/components/logo"
 import { Avatar } from "@/components/op"
@@ -371,7 +370,6 @@ function TopBar() {
     try {
       await fetch(`${API}/auth/logout`, { method: "POST", credentials: "include" })
     } finally {
-      resetAnalytics()
       navigate({ to: "/login" })
     }
   }
