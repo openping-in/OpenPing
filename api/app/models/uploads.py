@@ -1,0 +1,46 @@
+from datetime import datetime
+from typing import Optional
+
+from sqlalchemy import Column, DateTime, Integer
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlmodel import Field, SQLModel
+
+from app.models.ids import id_field, ref
+from app.models.templates import utcnow
+
+
+class Upload(SQLModel, table=True):
+    """One uploaded file, read by the API; contacts and per-row values remain in Redis until no broadcast
+    needs the audience."""
+
+    __tablename__ = "uploads"
+
+    id: str = id_field()
+    file_name: str
+    uploaded_by: str = ref("users")
+    # The keys every row's fields can have (the file's other columns, plus
+    # "name"): what a template variable can be filled from.
+    columns: list = Field(default_factory=list, sa_column=Column(JSONB, nullable=False, server_default="[]"))
+    # IMPORTING, then DONE or FAILED. DONE becomes EXPIRED once its contacts
+    # are deleted from Redis (importer.cleanup): it can't be sent to again.
+    # FAILED with no rows_total: the file stopped arriving; with one: no
+    # valid contacts in it.
+    status: str = "IMPORTING"
+    # Rows saved so far, and the numbers of the batches they came in (the
+    # worker skips a batch already here, so a repeat counts nothing).
+    rows_done: int = 0
+    batches_done: list = Field(
+        default_factory=list, sa_column=Column(ARRAY(Integer), nullable=False, server_default="{}")
+    )
+    # How many rows the file has, once the API has queued them all. DONE
+    # when rows_done reaches it.
+    rows_total: Optional[int] = None
+    # Distinct contacts in the upload: a number twice in the file counts once.
+    contacts: int = 0
+    created_at: datetime = Field(
+        default_factory=utcnow, sa_column=Column(DateTime(timezone=True), nullable=False)
+    )
+    # Moved by every batch; an IMPORTING upload that stops moving fails.
+    updated_at: datetime = Field(
+        default_factory=utcnow, sa_column=Column(DateTime(timezone=True), nullable=False)
+    )

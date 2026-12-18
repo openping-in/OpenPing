@@ -1,0 +1,89 @@
+"""Check idempotent creates and per-number sending exclusion. Run against openping_tests using
+DATABASE_URL and .venv/bin/python -m tests.broadcasts.test_duplicate_sends."""
+
+import asyncio
+
+import httpx
+from sqlalchemy import text
+
+from app.core.settings import settings
+from app.core import audience
+from tests.broadcasts.test_broadcasts_api import PASSWORD, RUN, USER, VARIABLES, cleanup, seed, skip_rabbitmq
+
+
+async def run() -> int:
+    if not settings.database_url.rsplit("/", 1)[-1].startswith("openping_tests"):
+        raise RuntimeError("Set DATABASE_URL to the isolated openping_tests database")
+    settings.meta_access_token = "stub-token"
+    settings.meta_waba_id = f"waba-{RUN}"
+    settings.meta_phone_number_id = f"pnid-{RUN}"
+    from app import main
+    skip_rabbitmq()
+    from app.core.db import engine, init_db
+
+    await init_db()
+    owner_id, template_id, contact_ids = await seed()
+    failures = []
+
+    def check(label, condition, detail=None):
+        failures.extend([] if condition else [label])
+        print(("ok   " if condition else "FAIL ") + label + ("" if condition or detail is None else f": {detail}"))
+
+    async def scalar(statement: str, **params):
+        async with engine.connect() as conn:
+            return (await conn.execute(text(statement), params)).scalar_one()
+
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://tests") as client:
+            response = await client.post("/auth/login", json={"email": USER["email"], "password": PASSWORD})
+            assert response.status_code == 200, response.text
+
+            def create(key=None):
+                return client.post(
+                    "/broadcasts",
+                    json={"name": "Twice", "template_id": template_id, "contact_ids": contact_ids, "variables": VARIABLES},
+                    headers={"Idempotency-Key": key} if key else {},
+                )
+
+            async def broadcasts() -> int:
+                return await scalar("SELECT count(*) FROM broadcasts WHERE owner_id = :o", o=owner_id)
+
+            before = await broadcasts()
+            first, again = await create(f"key-{RUN}"), await create(f"key-{RUN}")
+            check("same key twice: both 200", first.status_code == again.status_code == 200, (first.text, again.text))
+            bid = first.json()["broadcast"]["id"]
+            check("same key twice: the same broadcast back", again.json()["broadcast"]["id"] == bid)
+            check("same key twice: one broadcast created", await broadcasts() == before + 1)
+            check(
+                "same key twice: its contacts saved once",
+                await audience.count_after(first.json()["broadcast"]["upload_id"], 0)
+                == first.json()["broadcast"]["total"] == 2,
+            )
+
+            racing = await asyncio.gather(*(create(f"race-{RUN}") for _ in range(5)))
+            ids = {r.json()["broadcast"]["id"] for r in racing if r.status_code == 200}
+            check("five concurrent requests, one key: all 200", all(r.status_code == 200 for r in racing),
+                  [r.status_code for r in racing])
+            check("five concurrent requests, one key: one broadcast", len(ids) == 1 and await broadcasts() == before + 2, ids)
+
+            plain = [await create(), await create()]
+            check("no key: each request is its own broadcast",
+                  len({r.json()["broadcast"]["id"] for r in plain}) == 2 and await broadcasts() == before + 4)
+
+            check("an over-long key is refused", (await create("k" * 201)).status_code == 400)
+            check("no stray uploads from requests that lost the race",
+                  await scalar("SELECT count(*) FROM uploads WHERE uploaded_by = :o", o=owner_id) == await broadcasts())
+
+        upload_id = first.json()["broadcast"]["upload_id"]
+        member = (await audience.page(upload_id, limit=1))[0]
+        check("a contact added twice to one upload is still one recipient",
+              await audience.add(upload_id, [(member, {"name": "again"})]) == 2)
+    finally:
+        await cleanup(owner_id)
+
+    print(f"duplicate sends: {len(failures)} failure(s)")
+    return len(failures)
+
+
+if __name__ == "__main__":
+    raise SystemExit(asyncio.run(run()))
