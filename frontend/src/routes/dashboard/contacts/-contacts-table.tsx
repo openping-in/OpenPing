@@ -246,7 +246,7 @@ export function ContactsTable({ refreshKey, initialSearch = "" }: { refreshKey?:
             {!data.length && !loading && (
               <tr>
                 <td colSpan={6} className="h-24 text-center text-[var(--op-muted)]">
-                  {debouncedSearch ? "No contacts match that search." : <>No contacts yet. Add one or import a CSV. <DocsLink guide="import-contacts">See how it works</DocsLink></>}
+                  {debouncedSearch ? "No contacts match that search." : <span className="flex flex-col items-center gap-2 py-6">No contacts yet. Add one or import a CSV.<DocsLink guide="import-contacts">New here? See how it works</DocsLink></span>}
                 </td>
               </tr>
             )}

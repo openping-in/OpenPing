@@ -459,7 +459,7 @@ function Inbox() {
           </span>
         </button>; })}
         {!conversations.length && !listError && !listLoaded && <div className="px-2.5"><SkeletonRows n={6} avatar={46} /></div>}
-        {!conversations.length && !listError && listLoaded && <p className="p-6 text-center text-sm text-[var(--op-muted)]">{onlyUnread ? "No unread conversations." : <>No conversations yet. Incoming messages will appear here. <DocsLink guide="inbox">See how it works</DocsLink></>}</p>}
+        {!conversations.length && !listError && listLoaded && <div className="flex flex-col items-center gap-2 p-6 text-center text-sm text-[var(--op-muted)]">{onlyUnread ? "No unread conversations." : <>No conversations yet. Incoming messages will appear here.<DocsLink guide="inbox">New here? See how it works</DocsLink></>}</div>}
         {listCursor && <button type="button" className="mt-1 w-full cursor-pointer rounded-full border border-[var(--op-line)] bg-[var(--op-card)] py-2 text-[13px] font-semibold" onClick={() => { void loadList(listCursor).catch((e: Error) => setListError(e.message)); }}>Load more</button>}
       </div>
     </section>

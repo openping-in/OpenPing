@@ -289,7 +289,7 @@ function BroadcastPage() {
             <span className="text-[15px] font-semibold">{x.label}</span>
             <span className={`op-display text-[40px] leading-none font-semibold tracking-[-0.04em] ${x.label === "Failed" && x.value ? "text-[var(--op-bad)]" : ""}`}>{broadcast ? x.value.toLocaleString() : <Skeleton className="my-1 h-8 w-20" />}</span>
             <span className="text-[13px] text-[var(--op-rust)]">{pct(x.value, broadcast?.total ?? 0)} of recipients{x.label === "Failed" && counts.SKIPPED ? ` · ${counts.SKIPPED} skipped` : ""}</span>
-            {x.label === "Failed" && x.value > 0 && <DocsLink guide="sending-limits#why-a-message-fails">Why messages fail</DocsLink>}
+            {x.label === "Failed" && x.value > 0 && <span className="text-[13px]"><DocsLink guide="sending-limits#why-a-message-fails">Why messages fail</DocsLink></span>}
           </div>
         ))}
       </section>

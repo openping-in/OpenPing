@@ -190,7 +190,7 @@ function Overview() {
               </Link>
             )
           })}
-          {rows && !rows.length && <p className="m-0 py-4 text-center text-[13px] text-[var(--op-muted)]">No campaigns yet. <DocsLink guide="first-campaign">See how to send one</DocsLink></p>}
+          {rows && !rows.length && <div className="flex flex-col items-center gap-2 py-4 text-center text-[13px] text-[var(--op-muted)]">No campaigns yet.<DocsLink guide="first-campaign">See how to send one</DocsLink></div>}
           {!rows && <SkeletonRows n={4} avatar={30} />}
         </section>
       </div>

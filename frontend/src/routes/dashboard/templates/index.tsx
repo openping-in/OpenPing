@@ -358,7 +358,7 @@ function TemplatesPage() {
                     <span className="text-sm font-semibold">No templates yet</span>
                     <span className="text-[13px] text-[var(--op-muted)]">Create one, or sync to import those already in your Meta account.</span>
                     <Link to="/dashboard/templates/new" className={`${primaryBtn} mt-1 min-h-10 pl-[22px] text-[13px]`}>Create a template</Link>
-                    <DocsLink guide="create-a-template">New here? See how it works</DocsLink>
+                    <span className="text-[13px]"><DocsLink guide="create-a-template">New here? See how it works</DocsLink></span>
                   </>
                 )}
               </div>
