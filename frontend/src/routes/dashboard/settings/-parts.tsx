@@ -1,5 +1,7 @@
 import { Dialog } from "radix-ui"
 
+import { ExternalIcon } from "@/components/docs-link"
+
 // Building blocks for the Settings page, drawn from the Settings design. Colours come from the
 // shared --op-* tokens so the page follows light and dark like the rest of the dashboard.
 
@@ -68,7 +70,7 @@ export function Icon({ d, size = 16, width = 1.9 }: { d: string; size?: number; 
 
 // One line of a card: icon tile, title, current value, optional badge or action word, chevron.
 // Without onClick it is a plain detail line, for cards whose one Edit button covers every line.
-export function SettingRow({ icon, neutral, stack, title, value, badge, action, onClick }: {
+export function SettingRow({ icon, neutral, stack, title, value, badge, action, onClick, href }: {
   icon: string
   neutral?: boolean
   // For a narrow card, where title and value never fit side by side.
@@ -78,12 +80,15 @@ export function SettingRow({ icon, neutral, stack, title, value, badge, action, 
   badge?: React.ReactNode
   action?: string
   onClick?: () => void
+  // A web page outside the app; it opens in a new tab.
+  href?: string
 }) {
-  const Row = onClick ? "button" : "div"
+  const Row = href ? "a" : onClick ? "button" : "div"
   return (
     <Row
       {...(onClick && { type: "button" as const, onClick })}
-      className={`flex min-h-[52px] w-full items-center gap-3 border-0 border-t border-[var(--op-line-2)] bg-transparent py-2 text-left font-[inherit] text-[var(--op-ink)] ${onClick ? "cursor-pointer" : ""}`}
+      {...(href && { href, target: "_blank", rel: "noreferrer" })}
+      className={`flex min-h-[52px] w-full items-center gap-3 border-0 border-t border-[var(--op-line-2)] bg-transparent py-2 text-left font-[inherit] text-[var(--op-ink)] no-underline ${onClick ? "cursor-pointer" : ""}`}
     >
       <span className={`flex size-[30px] flex-none items-center justify-center rounded-[10px] ${neutral ? "bg-[var(--op-chip)] text-[var(--op-ink-2)]" : "bg-[var(--op-peach-2)] text-[#C2410C]"}`}>
         <Icon d={icon} />
@@ -95,6 +100,7 @@ export function SettingRow({ icon, neutral, stack, title, value, badge, action, 
       </span>
       {badge}
       {action && <span className="flex-none text-[13px] font-semibold text-[#C2410C]">{action}</span>}
+      {href && <span className="text-[#AEAEB2]"><ExternalIcon size={16} /><span className="sr-only">(opens in a new tab)</span></span>}
       {onClick && <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#AEAEB2" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="flex-none"><path d="m9 6 6 6-6 6" /></svg>}
     </Row>
   )
