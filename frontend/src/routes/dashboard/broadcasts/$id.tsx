@@ -4,6 +4,7 @@ import { toast } from "sonner";
 
 import { API } from "@/lib/api";
 import { formatError } from "@/lib/api-error";
+import { DocsLink } from "@/components/docs-link";
 import { Avatar, Pager, Skeleton, SkeletonRows, card, confirmAction } from "@/components/op";
 import { usePreviewWidth } from "@/lib/use-preview-width";
 import { TemplatePreview } from "@/components/template-preview";
@@ -246,7 +247,7 @@ function BroadcastPage() {
               )}
             </div>
             {broadcast?.status_reason && (
-              <p className={`m-0 mt-1.5 text-[14px] ${broadcast.status === "FAILED" ? "text-[var(--op-bad)]" : "text-[var(--op-warn)]"}`}>{broadcast.status_reason}</p>
+              <p className={`m-0 mt-1.5 text-[14px] ${broadcast.status === "FAILED" ? "text-[var(--op-bad)]" : "text-[var(--op-warn)]"}`}>{broadcast.status_reason}<br /><DocsLink guide="fix-a-problem">How to fix it</DocsLink></p>
             )}
           </div>
         </div>
@@ -288,6 +289,7 @@ function BroadcastPage() {
             <span className="text-[15px] font-semibold">{x.label}</span>
             <span className={`op-display text-[40px] leading-none font-semibold tracking-[-0.04em] ${x.label === "Failed" && x.value ? "text-[var(--op-bad)]" : ""}`}>{broadcast ? x.value.toLocaleString() : <Skeleton className="my-1 h-8 w-20" />}</span>
             <span className="text-[13px] text-[var(--op-rust)]">{pct(x.value, broadcast?.total ?? 0)} of recipients{x.label === "Failed" && counts.SKIPPED ? ` · ${counts.SKIPPED} skipped` : ""}</span>
+            {x.label === "Failed" && x.value > 0 && <DocsLink guide="sending-limits#why-a-message-fails">Why messages fail</DocsLink>}
           </div>
         ))}
       </section>

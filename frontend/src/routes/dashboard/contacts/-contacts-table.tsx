@@ -4,6 +4,7 @@ import { toast } from "sonner";
 
 import { API } from "@/lib/api";
 import { formatError } from "@/lib/api-error";
+import { DocsLink } from "@/components/docs-link";
 import { Chip, Avatar, SkeletonRows, card, confirmAction, Pager } from "@/components/op";
 
 type Contact = {
@@ -245,7 +246,7 @@ export function ContactsTable({ refreshKey, initialSearch = "" }: { refreshKey?:
             {!data.length && !loading && (
               <tr>
                 <td colSpan={6} className="h-24 text-center text-[var(--op-muted)]">
-                  {debouncedSearch ? "No contacts match that search." : "No contacts yet. Add one or import a CSV."}
+                  {debouncedSearch ? "No contacts match that search." : <>No contacts yet. Add one or import a CSV. <DocsLink guide="import-contacts">See how it works</DocsLink></>}
                 </td>
               </tr>
             )}

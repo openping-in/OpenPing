@@ -1,4 +1,5 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { DocsLink } from "@/components/docs-link";
 import { BackHeader, BackIcon, backBtn, card, confirmAction } from "@/components/op";
 import {
   ChevronDownIcon,
@@ -839,7 +840,7 @@ function NewBroadcastPage() {
               <Link className="underline" to="/dashboard/templates">
                 Go to Templates
               </Link>{" "}
-              to create one or check its status.
+              to create one or check its status. <DocsLink guide="create-a-template">See how it works</DocsLink>
             </Note>
           )}
         </div>

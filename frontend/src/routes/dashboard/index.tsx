@@ -4,6 +4,7 @@ import { useEffect, useState } from "react"
 import { API } from "@/lib/api"
 import { formatError } from "@/lib/api-error"
 import { totals, week } from "@/lib/overview-stats"
+import { DocsLink } from "@/components/docs-link"
 import { Arrow, Avatar, PageHeader, PlusDisc, Skeleton, SkeletonRows, card, outlineBtn, primaryBtn } from "@/components/op"
 import type { Broadcast, Counts } from "./broadcasts/-delivery"
 
@@ -189,7 +190,7 @@ function Overview() {
               </Link>
             )
           })}
-          {rows && !rows.length && <p className="m-0 py-4 text-center text-[13px] text-[var(--op-muted)]">No campaigns yet.</p>}
+          {rows && !rows.length && <p className="m-0 py-4 text-center text-[13px] text-[var(--op-muted)]">No campaigns yet. <DocsLink guide="first-campaign">See how to send one</DocsLink></p>}
           {!rows && <SkeletonRows n={4} avatar={30} />}
         </section>
       </div>
