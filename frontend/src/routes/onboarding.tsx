@@ -5,6 +5,7 @@ import { API } from "@/lib/api";
 import { formatError } from "@/lib/api-error";
 import { loadFacebookSdk, startEmbeddedSignup, type EmbeddedSignupConfig } from "@/lib/embedded-signup";
 import { requireUser } from "@/lib/auth";
+import { DocsLink } from "@/components/docs-link";
 import { AuthLayout, authInput, authLabel, authPrimary, authSecondary } from "@/components/auth-layout";
 
 export const Route = createFileRoute("/onboarding")({
@@ -27,10 +28,10 @@ type Connection = {
 
 type Step = "intro" | "credentials" | "webhook";
 
-const STEPS: { key: Step; label: string }[] = [
-  { key: "intro", label: "Before you start" },
-  { key: "credentials", label: "Connect" },
-  { key: "webhook", label: "Webhook" },
+const STEPS: { key: Step; label: string; guide: string }[] = [
+  { key: "intro", label: "Before you start", guide: "connect-whatsapp#get-four-things-from-meta" },
+  { key: "credentials", label: "Connect", guide: "connect-whatsapp#paste-them-into-openping" },
+  { key: "webhook", label: "Webhook", guide: "connect-whatsapp#let-messages-come-in" },
 ];
 
 function OnboardingPage() {
@@ -266,6 +267,10 @@ function OnboardingPage() {
           </button>
         </div>
       )}
+
+      <p className="m-0 mt-6 text-[13px]">
+        <DocsLink guide={STEPS[stepIndex].guide}>Need help? See this step with pictures</DocsLink>
+      </p>
     </AuthLayout>
   );
 }
