@@ -86,8 +86,8 @@ export function SampleSheet({ children }: { children: React.ReactNode }) {
                 </table>
               </div>
               <div className="flex flex-col gap-1.5 text-[var(--op-muted)]">
-                {/* +91 is the API's DEFAULT_COUNTRY_CODE default, added to 10-digit numbers. */}
-                <p className="m-0"><span className="font-medium text-[var(--op-ink)]">No country code? That&rsquo;s fine.</span> We add +91 by default.</p>
+                {/* +91 is the API's DEFAULT_COUNTRY_CODE default. */}
+                <p className="m-0"><span className="font-medium text-[var(--op-ink)]">No country code? That&rsquo;s fine.</span> 10-digit numbers get +91.</p>
                 <p className="m-0">Extra columns, like coupon, can fill template variables.</p>
               </div>
               <a
