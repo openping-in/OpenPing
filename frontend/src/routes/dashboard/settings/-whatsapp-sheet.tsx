@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { toast } from "sonner"
 
+import { DocsLink } from "@/components/docs-link"
 import { confirmAction } from "@/components/op"
 import { API } from "@/lib/api"
 import { formatError } from "@/lib/api-error"
@@ -141,7 +142,7 @@ export function WhatsAppSheet({ conn, onClose, onChanged }: { conn: Connection; 
         </span>
         <Badge tone={problem ? "warn" : "ok"}>{problem ? "Needs attention" : "Live"}</Badge>
       </div>
-      {problem && <p role="status" className="m-0 rounded-2xl bg-[var(--op-warn-bg)] px-4 py-3 text-[13px] text-[var(--op-warn)]">{problem}</p>}
+      {problem && <p role="status" className="m-0 rounded-2xl bg-[var(--op-warn-bg)] px-4 py-3 text-[13px] text-[var(--op-warn)]">{problem}<br /><DocsLink guide="connect-whatsapp#if-it-does-not-work">How to fix it</DocsLink></p>}
 
       {fromServerConfig ? (
         <>

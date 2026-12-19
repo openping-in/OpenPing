@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { toast } from "sonner"
 
+import { DocsLink } from "@/components/docs-link"
 import { confirmAction } from "@/components/op"
 import { API } from "@/lib/api"
 import { formatError } from "@/lib/api-error"
@@ -62,7 +63,7 @@ export function ApiPanel({ tokens, failed, onOpen }: { tokens: ApiToken[] | null
         onClick={onOpen}
       />
       <span className="flex-1" />
-      <p className="m-0 border-t border-[var(--op-line-2)] py-3 text-xs leading-[1.45] text-[var(--op-muted)]">A token acts as you, with your permissions. Keep it as secret as your password.</p>
+      <p className="m-0 border-t border-[var(--op-line-2)] py-3 text-xs leading-[1.45] text-[var(--op-muted)]">A token acts as you, with your permissions. Keep it as secret as your password. <DocsLink guide="api">Read the API guide</DocsLink></p>
     </Panel>
   )
 }

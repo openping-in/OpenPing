@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { API } from "@/lib/api";
 import { formatError } from "@/lib/api-error";
+import { DocsLink } from "@/components/docs-link";
 import { primaryBtn } from "@/components/op";
 import { Label } from "@/components/ui/label";
 import { Dropdown } from "@/components/ui/dropdown";
@@ -229,7 +230,7 @@ export function ImportContacts({ onDone, picked }: { onDone: (upload: { id: stri
         </div>
       )}
 
-      {error && <p className="m-0 text-sm text-destructive">{error}</p>}
+      {error && <p className="m-0 text-sm text-destructive">{error}<br /><DocsLink guide="import-contacts#if-something-goes-wrong">How to fix it</DocsLink></p>}
       {result && <p className="m-0 text-sm text-[var(--op-ok)]">{result}</p>}
     </>
   );

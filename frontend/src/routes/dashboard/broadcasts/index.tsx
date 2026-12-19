@@ -7,6 +7,7 @@ import { API } from "@/lib/api";
 import { formatError } from "@/lib/api-error";
 import { totals } from "@/lib/overview-stats";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { DocsLink } from "@/components/docs-link";
 import { Pager, PageHeader, PlusDisc, Skeleton, SkeletonRows, card, outlineBtn, primaryBtn, usePage } from "@/components/op";
 import {
   BROADCAST_STATUS_STYLES,
@@ -258,6 +259,7 @@ function BroadcastsPage() {
                       <span className="flex flex-col items-center gap-3">
                         No campaigns yet.
                         <Link to="/dashboard/broadcasts/new" className={`${primaryBtn} min-h-10 pl-[22px] text-[13px]`}>Create your first campaign</Link>
+                        <span className="text-[13px]"><DocsLink guide="first-campaign">New here? See how it works</DocsLink></span>
                       </span>
                     )}
                   </td>

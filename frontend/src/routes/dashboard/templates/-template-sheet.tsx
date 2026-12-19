@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { Dialog } from "radix-ui";
 
+import { DocsLink } from "@/components/docs-link";
 import { TemplatePreview } from "@/components/template-preview";
 
 import { SEND_ICON, StatusChip, TemplateTile, btnLight, metaLine } from "./-template-parts";
@@ -65,7 +66,7 @@ export function TemplateSheet({
                 <span className="text-sm font-semibold">{problem.title}</span>
                 <span className="text-[13px] leading-normal text-[var(--op-ink-2)]">{problem.plain}</span>
                 <span className="text-xs leading-normal text-[var(--op-muted)]">
-                  <b className="font-semibold">What to do:</b> {problem.next}
+                  <b className="font-semibold">What to do:</b> {problem.next} <DocsLink guide="create-a-template#get-approved-the-first-time">See how to get approved</DocsLink>
                 </span>
                 {problem.raw && <span className="font-mono text-[11px] break-words text-[var(--op-muted-2)]">Meta said: {problem.raw}</span>}
               </div>

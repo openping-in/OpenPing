@@ -5,6 +5,7 @@ import { Dialog, Popover } from "radix-ui";
 import { API } from "@/lib/api";
 import { connectInboxLive, type InboxLiveState } from "@/lib/inbox-live";
 import type { TemplateComponents } from "@/lib/template-preview";
+import { DocsLink } from "@/components/docs-link";
 import { Avatar, Skeleton, SkeletonRows, Soon, confirmAction } from "@/components/op";
 import { TemplatePreview } from "@/components/template-preview";
 
@@ -458,7 +459,7 @@ function Inbox() {
           </span>
         </button>; })}
         {!conversations.length && !listError && !listLoaded && <div className="px-2.5"><SkeletonRows n={6} avatar={46} /></div>}
-        {!conversations.length && !listError && listLoaded && <p className="p-6 text-center text-sm text-[var(--op-muted)]">{onlyUnread ? "No unread conversations." : "No conversations yet. Incoming messages will appear here."}</p>}
+        {!conversations.length && !listError && listLoaded && <div className="flex flex-col items-center gap-2 p-6 text-center text-sm text-[var(--op-muted)]">{onlyUnread ? "No unread conversations." : <>No conversations yet. Incoming messages will appear here.<DocsLink guide="inbox">New here? See how it works</DocsLink></>}</div>}
         {listCursor && <button type="button" className="mt-1 w-full cursor-pointer rounded-full border border-[var(--op-line)] bg-[var(--op-card)] py-2 text-[13px] font-semibold" onClick={() => { void loadList(listCursor).catch((e: Error) => setListError(e.message)); }}>Load more</button>}
       </div>
     </section>
@@ -502,7 +503,7 @@ function Inbox() {
                 {thread.conversation.reactions_enabled && <button type="button" aria-label="React with thumbs up" onClick={() => { void submit(m, "👍"); }} className="flex size-7 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--wa-bubble)] text-[13px] shadow-sm">👍</button>}
               </span>}
             </div>
-            {m.state === "FAILED" && <div className="text-xs text-destructive"><p className="m-0">{typeof m.event?.error === "string" ? m.event.error : "Send failed. Check permissions, suppression and template approval."}</p>{m.resent ? <p className="m-0 mt-1">Sent again</p> : m.resendable && (<button type="button" className="mt-1 cursor-pointer border-0 bg-transparent p-0 text-xs text-destructive underline" disabled={sending} onClick={() => { void submit(m); }}>Send again</button>)}</div>}
+            {m.state === "FAILED" && <div className="text-xs text-destructive"><p className="m-0">{typeof m.event?.error === "string" ? m.event.error : "Send failed. Check permissions, suppression and template approval."}<br /><DocsLink guide="sending-limits#why-a-message-fails">Why messages fail</DocsLink></p>{m.resent ? <p className="m-0 mt-1">Sent again</p> : m.resendable && (<button type="button" className="mt-1 cursor-pointer border-0 bg-transparent p-0 text-xs text-destructive underline" disabled={sending} onClick={() => { void submit(m); }}>Send again</button>)}</div>}
             {m.state === "UNKNOWN" && <div className="text-xs text-amber-700"><p className="m-0">Meta may have received this message. It will not be sent again automatically.</p>{m.resent ? <p className="m-0 mt-1">Sent again</p> : m.content.type === "text" && m.resendable && (<button type="button" className="mt-1 cursor-pointer border-0 bg-transparent p-0 text-xs text-amber-700 underline" disabled={sending} onClick={async () => { if (await confirmAction("Send this message again?", "Meta may already have this message. Sending again can create a duplicate.", "Send again")) void submit(m); }}>Send again with duplicate risk</button>)}</div>}
           </div>}
           </Fragment>)}
@@ -707,7 +708,7 @@ function TemplatePicker({ templates, template, values, disabled, required, onPic
       </Popover.Root>
       {!required && <button type="button" onClick={onClose} aria-label="Back to a plain reply" className="flex size-9 flex-none cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-[var(--op-muted)] hover:bg-[var(--op-chip)]"><X size={16} /></button>}
     </div>
-    {required && !template && <p className="m-0 flex items-center gap-2 rounded-xl bg-[var(--op-warn-bg)] px-3 py-2 text-xs text-[var(--op-warn)] shadow-[inset_0_0_0_1px_var(--op-warn-line)]"><Clock size={14} className="flex-none" />Their last message was over 24 hours ago, so WhatsApp only allows an approved template.</p>}
+    {required && !template && <p className="m-0 flex items-center gap-2 rounded-xl bg-[var(--op-warn-bg)] px-3 py-2 text-xs text-[var(--op-warn)] shadow-[inset_0_0_0_1px_var(--op-warn-line)]"><Clock size={14} className="flex-none" /><span>Their last message was over 24 hours ago, so WhatsApp only allows an approved template. <DocsLink guide="inbox#when-the-24-hours-are-over">What to do</DocsLink></span></p>}
     {template && <div className={`grid gap-3 ${inputs.length ? "md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]" : ""}`}>
       <div className="max-h-64 overflow-y-auto rounded-2xl">
         <TemplatePreview components={template.components} values={{ header: values.header, body: values.body }} />

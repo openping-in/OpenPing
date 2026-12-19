@@ -7,6 +7,7 @@ import { Avatar, PageHeader, Skeleton, primaryBtn } from "@/components/op"
 import { Badge, ICON, Icon, Panel, PanelHead, SettingRow, ghostBtn } from "./-parts"
 import { DevicesSheet, devicesText, type Device } from "./-devices-sheet"
 import { BusinessSheet, addressText, zoneLabel } from "./-business-sheet"
+import { HelpPanel } from "./-help-panel"
 import { PasswordSheet } from "./-password-sheet"
 import { ProfileSheet, phoneText } from "./-profile-sheet"
 import { ApiPanel, TokensSheet, type ApiToken } from "./-tokens-sheet"
@@ -234,6 +235,8 @@ function Settings() {
           </div>
         </section>
       </div>
+
+      <HelpPanel />
 
       {sheet === "profile" && <ProfileSheet user={user} onClose={close} />}
       {sheet === "password" && <PasswordSheet onClose={close} onChanged={loadDevices} />}

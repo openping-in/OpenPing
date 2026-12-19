@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react"
 import { Link, useNavigate, useRouteContext, useRouterState } from "@tanstack/react-router"
 
 import { API } from "@/lib/api"
+import { HelpMenu } from "@/components/help-menu"
 import { Logo } from "@/components/logo"
 import { Avatar } from "@/components/op"
 import { ThemeToggle } from "@/components/theme-toggle"
@@ -379,6 +380,7 @@ function TopBar() {
       <Link to="/dashboard" className="md:hidden" aria-label="Overview"><Logo size={30} /></Link>
       <GlobalSearch />
       <div className="flex items-center gap-2.5">
+        <HelpMenu />
         <ThemeToggle />
         <Link
           to="/dashboard/inbox"

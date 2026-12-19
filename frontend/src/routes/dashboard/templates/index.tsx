@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { API } from "@/lib/api";
 import { formatError } from "@/lib/api-error";
 import { TEMPLATES_CHANGED } from "@/lib/inbox-live";
+import { DocsLink } from "@/components/docs-link";
 import { Arrow, Pager, PageHeader, PlusDisc, Skeleton, SkeletonRows, card, confirmAction, outlineBtn, primaryBtn, usePage } from "@/components/op";
 import { allTemplates } from "@/lib/all-templates";
 import { TemplatePreview } from "@/components/template-preview";
@@ -357,6 +358,7 @@ function TemplatesPage() {
                     <span className="text-sm font-semibold">No templates yet</span>
                     <span className="text-[13px] text-[var(--op-muted)]">Create one, or sync to import those already in your Meta account.</span>
                     <Link to="/dashboard/templates/new" className={`${primaryBtn} mt-1 min-h-10 pl-[22px] text-[13px]`}>Create a template</Link>
+                    <span className="text-[13px]"><DocsLink guide="create-a-template">New here? See how it works</DocsLink></span>
                   </>
                 )}
               </div>
@@ -448,7 +450,7 @@ function SelectedCard({ t, onMore }: { t: Template; onMore: () => void }) {
       {problem && (
         <div className="flex gap-2 rounded-[14px] border border-[var(--op-bad-line)] bg-[var(--op-bad-bg)] px-3.5 py-3 text-xs leading-normal text-[var(--op-ink-2)]">
           <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--op-bad)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="mt-0.5 flex-none"><path d={ALERT_ICON} /></svg>
-          <span><b className="font-semibold">{problem.title}.</b> {problem.plain}</span>
+          <span><b className="font-semibold">{problem.title}.</b> {problem.plain} <DocsLink guide="create-a-template#get-approved-the-first-time">See how to get approved</DocsLink></span>
         </div>
       )}
 
