@@ -3,8 +3,7 @@ import { useEffect, useRef, useState } from "react"
 import { Link, useNavigate, useRouteContext, useRouterState } from "@tanstack/react-router"
 
 import { API } from "@/lib/api"
-import { guideFor } from "@/lib/docs"
-import { DocsLink } from "@/components/docs-link"
+import { HelpMenu } from "@/components/help-menu"
 import { Logo } from "@/components/logo"
 import { Avatar } from "@/components/op"
 import { ThemeToggle } from "@/components/theme-toggle"
@@ -358,7 +357,6 @@ function TopBar() {
   const { user } = useRouteContext({ from: "/dashboard" })
   const name = `${user.first_name ?? ""} ${user.last_name ?? ""}`.trim() || user.email
   const sub = user.org_name ?? ""
-  const path = useRouterState({ select: (s) => s.location.pathname })
   const [unread, setUnread] = useState(false)
 
   // ponytail: checked once per page load; the Inbox itself has the live list.
@@ -382,14 +380,7 @@ function TopBar() {
       <Link to="/dashboard" className="md:hidden" aria-label="Overview"><Logo size={30} /></Link>
       <GlobalSearch />
       <div className="flex items-center gap-2.5">
-        <DocsLink
-          guide={guideFor(path)}
-          aria-label="Help for this page (opens in a new tab)"
-          title="Help for this page"
-          className="flex size-9 flex-none items-center justify-center rounded-full bg-[var(--op-card)] shadow-[0_1px_2px_rgba(20,20,20,0.06),0_0_0_1px_rgba(20,20,20,0.05)]"
-        >
-          <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="var(--op-ink)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M8.5 9a3.5 3.5 0 1 1 5.3 3c-1.1.7-1.8 1.4-1.8 2.8M12 18.5h.01" /></svg>
-        </DocsLink>
+        <HelpMenu />
         <ThemeToggle />
         <Link
           to="/dashboard/inbox"

@@ -17,12 +17,12 @@ test("each page opens its own guide", () => {
     "/dashboard/templates/new": "create-a-template",
     "/dashboard/templates/7/edit": "create-a-template",
     "/dashboard/settings": "settings",
-    "/dashboard/unknown": "",
   }
-  for (const [path, guide] of Object.entries(expected)) assert.equal(guideFor(path), guide, path)
+  for (const [path, guide] of Object.entries(expected)) assert.equal(guideFor(path)?.guide, guide, path)
 })
 
-test("a page without a guide opens the docs home", () => {
-  assert.equal(docsUrl(guideFor("/dashboard/unknown")), "https://www.openping.in/docs")
+test("a page without a guide has none, and no guide means the docs home", () => {
+  assert.equal(guideFor("/dashboard/unknown"), null)
+  assert.equal(docsUrl(), "https://www.openping.in/docs")
   assert.equal(docsUrl("inbox"), "https://www.openping.in/docs/inbox")
 })
