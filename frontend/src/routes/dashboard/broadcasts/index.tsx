@@ -16,6 +16,7 @@ import {
   type Broadcast,
   type Counts,
 } from "./-delivery";
+import { SampleSheet } from "./-sample-sheet";
 
 export const Route = createFileRoute("/dashboard/broadcasts/")({
   component: BroadcastsPage,
@@ -120,10 +121,12 @@ function BroadcastsPage() {
         title="Campaigns"
         subtitle={`Approved templates sent to a list of contacts.${sending > 0 ? ` ${sending} still sending.` : ""}`}
       >
-        <Link to="/dashboard/broadcasts/new" className={primaryBtn}>
-          <PlusDisc />
-          New campaign
-        </Link>
+        <SampleSheet>
+          <Link to="/dashboard/broadcasts/new" className={primaryBtn}>
+            <PlusDisc />
+            New campaign
+          </Link>
+        </SampleSheet>
         <RefreshButton busy={refreshing} onClick={refresh} className={outlineBtn} />
       </PageHeader>
 
