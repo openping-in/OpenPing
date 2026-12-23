@@ -125,6 +125,21 @@ async def clickhouse_or_503(broadcast_id: str):
         ) from error
 
 
+def phones_left(session: AsyncSession, broadcast: Broadcast):
+    """For hooks.broadcast_ready: an async iterator over pages of the phone digits still to send to.
+    Reads the broadcast now, so a later commit can't expire it mid-iteration."""
+    upload_id, after, retry = broadcast.upload_id, broadcast.taken_through or "", list(broadcast.retry or [])
+
+    async def pages():
+        contacts, last = ContactService(ContactRepository(session)), after
+        for i in range(0, len(retry), 5_000):
+            yield [phone_digits(c.phone) for c in await contacts.get_many(retry[i:i + 5_000])]
+        while ids := await audience.page(upload_id, after=last, limit=5_000):
+            last = ids[-1]
+            yield [phone_digits(c.phone) for c in await contacts.get_many(ids)]
+    return pages
+
+
 async def upload_media(file: UploadFile) -> dict:
     """Upload one shared campaign attachment without sending any messages."""
     _require_sending_configured()
@@ -422,7 +437,7 @@ class BroadcastService:
 
         # Capture attributes before commit expires them; later lazy loads would fail in this async
         # context.
-        template_name = template.name
+        template_name, upload_id = template.name, upload.id
 
         broadcast = Broadcast(
             owner_id=owner_id,
@@ -459,6 +474,13 @@ class BroadcastService:
             rows = [(c.id, {"name": c.name}) for c in selected] or list(merged.items())
             for i in range(0, len(rows), 10_000):
                 await audience.add(upload.id, rows[i:i + 10_000])
+
+        if hooks.broadcast_ready is not None:
+            if refused := await hooks.broadcast_ready(self.repo.session, broadcast, template, phones_left(self.repo.session, broadcast)):
+                await self.repo.rollback()
+                if selected or merged:
+                    await audience.drop(upload_id)
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=refused)
 
         await self.repo.commit()
         await self.repo.refresh(broadcast)

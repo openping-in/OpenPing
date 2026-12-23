@@ -2,6 +2,7 @@
 middleware and column all work without a change to OpenPing. Offline: Temporal's test server."""
 
 import asyncio
+import json
 import sys
 from dataclasses import replace
 from datetime import timedelta
@@ -75,6 +76,51 @@ class Acme:
             return response
 
 
+async def sending() -> None:
+    """before_send sees every message and may stop it or set its callback data; send_failed hears of a refusal."""
+    from app.core import whatsapp_client as whatsapp
+    went, seen, refused = [], [], []
+
+    def meta(request: httpx.Request) -> httpx.Response:
+        went.append(json.loads(request.content))
+        if went[-1]["to"] == "2":
+            return httpx.Response(400, json={"error": {"message": "No", "code": 131026}})
+        return httpx.Response(200, json={"messages": [{"id": "wamid.1"}]})
+
+    async def before(message: plugins.OutgoingMessage) -> None:
+        seen.append(message)
+        if message.to == "3":
+            raise whatsapp.NotSent(400, {"error": {"code": 1, "message": "Not today"}}, retryable=False)
+        message.callback_data, message.state = message.callback_data or "acme:1", "kept"
+
+    async def failed(message: plugins.OutgoingMessage, error: Exception) -> None:
+        refused.append((message.to, message.state, error.maybe_sent))
+
+    async def sent(action) -> bool:
+        try:
+            await action
+            return True
+        except whatsapp.MetaApiError:
+            return False
+
+    text = {"messaging_product": "whatsapp", "type": "text", "text": {"body": "x"}}
+    with patch.object(plugins.hooks, "before_send", before), patch.object(plugins.hooks, "send_failed", failed):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(meta)) as http:
+            client = whatsapp._Client("t", client=http, waba_id="9", phone_number_id="8")
+            await client.send_template_message(to="1", name="hello", language="en", phone_number_id="7")
+            check("before_send gets a template message's number, account and template", seen[-1].kind == "template" and seen[-1].template == ("hello", "en")
+                  and (seen[-1].phone_number_id, seen[-1].waba_id) == ("7", "9"), seen[-1])
+            check("the callback data it sets goes to Meta", went[-1].get("biz_opaque_callback_data") == "acme:1", went[-1])
+            payload = {**text, "to": "1", "biz_opaque_callback_data": "mine"}
+            await client.send_message(payload)
+            check("callback data a sender set stays", went[-1]["biz_opaque_callback_data"] == "mine" and seen[-1].phone_number_id == "8", went[-1])
+            check("a message Meta refuses reaches send_failed, with before_send's state",
+                  not await sent(client.send_message({**text, "to": "2"})) and refused == [("2", "kept", False)], refused)
+            before_stop = len(went)
+            check("a message before_send stops never leaves, and isn't a send_failed",
+                  not await sent(client.send_message({**text, "to": "3"})) and len(went) == before_stop and len(refused) == 1)
+
+
 async def main() -> int:
     entry = SimpleNamespace(load=lambda: Acme())
     with patch.object(plugins, "entry_points", lambda group: [entry] if group == "openping.plugins" else []):
@@ -128,6 +174,8 @@ async def main() -> int:
                     id=f"flow-{uuid4()}", task_queue="acme"), timeout=30)
     check("its flow step runs, and the port it returns decides what follows",
           stamped == [("red", "red"), ("red", "red"), ("blue", "blue")], stamped)
+
+    await sending()
 
     print(f"\n{len(failures)} failed" if failures else "\nall checks passed")
     return 1 if failures else 0

@@ -31,6 +31,7 @@ from app.core import audience
 from app.core import whatsapp_client as whatsapp
 from app.core import whatsapp_connection
 from app.core.whatsapp_connection import configuration_error, configured, current
+from app.plugins import hooks
 
 logger = logging.getLogger(__name__)
 
@@ -421,6 +422,16 @@ async def prepare(broadcast_id: str) -> str | None:
     if not await audience.exists(broadcast.upload_id):
         return ("This broadcast's contact list is missing (cleared, or lost from Redis). "
                 "Upload the file again and create a new broadcast.")
+    if hooks.broadcast_ready is not None:
+        from app.services.broadcasts import phones_left
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            broadcast = await BroadcastRepository(session).get(broadcast_id)
+            template = await TemplateService(TemplateRepository(session)).get(broadcast.template_id)
+            refused = await hooks.broadcast_ready(session, broadcast, template, phones_left(session, broadcast))
+            if refused:
+                await session.rollback()
+                return refused
+            await session.commit()
     return None
 
 
@@ -553,6 +564,8 @@ async def _send_taken(session: AsyncSession, run: _Run, targets: list[_Target], 
         raise RuntimeError("ClickHouse is unavailable, so send results could not be recorded")
     again = [t.contact.id for t in targets if t.retry]
     await repo.recorded(broadcast_id, ids, again)
+    if hooks.broadcast_chunk_sent is not None:
+        await hooks.broadcast_chunk_sent(broadcast, [(t.phone, None if t.retry else t.row["status"]) for t in targets])
     # What Meta may have counted: opted out, failed and throttled weren't sent.
     counted = sum(t.row is not None and t.row["status"] in ("ACCEPTED", "UNKNOWN") for t in targets)
     # An operator's pause or cancel wins over whatever this chunk ran into.
@@ -618,6 +631,13 @@ async def save_status(broadcast_id: str, status: str, reason: str | None = None,
     keep = ("CANCELLED", "PAUSED") if status in ("QUEUED", "SENDING", "WAITING") or code else ("CANCELLED",)
     async with AsyncSession(engine) as session:
         await BroadcastRepository(session).set_status_unless(broadcast_id, keep, values)
+    if status in _TERMINAL:
+        await _ended(broadcast_id)
+
+
+async def _ended(broadcast_id: str) -> None:
+    if hooks.broadcast_ended is not None:
+        await hooks.broadcast_ended(broadcast_id)
 
 
 async def fail_template_paused(broadcast_id: str, reason: str) -> bool:
@@ -626,6 +646,7 @@ async def fail_template_paused(broadcast_id: str, reason: str) -> bool:
         failed = await BroadcastRepository(session).fail_template_paused(broadcast_id, reason)
     if failed:
         logger.warning("Broadcast %s -> FAILED: %s", broadcast_id, reason)
+        await _ended(broadcast_id)
     return failed
 
 
@@ -635,3 +656,4 @@ async def complete(broadcast_id: str) -> None:
         repo = BroadcastRepository(session)
         await repo.complete(broadcast_id)
         await repo.commit()
+    await _ended(broadcast_id)

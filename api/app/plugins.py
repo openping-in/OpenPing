@@ -30,6 +30,22 @@ from typing import Any
 from pydantic.fields import FieldInfo
 
 
+@dataclass(slots=True)
+class OutgoingMessage:
+    """A message about to go to Meta, for before_send and send_failed."""
+
+    to: str  # digits, or a business-scoped user ID
+    kind: str  # Meta's message type: "template", "text", "image", ...
+    phone_number_id: str
+    waba_id: str
+    template: tuple[str, str] | None = None  # (name, language)
+    # Meta returns it on each of the message's statuses. before_send may set it when there is none, or add
+    # a fifth part to an inbox message's ("inbox:v1:<conversation>:<message>"); a broadcast's
+    # ("<broadcast>:<contact>") must stay as it is.
+    callback_data: str | None = None
+    state: Any = None  # the plugin's own, carried from before_send to send_failed
+
+
 # Slots, so setting a hook that doesn't exist (a typo, or one a new version removed) stops startup.
 # ponytail: one plugin per hook; chain them if a second plugin ever needs the same one.
 @dataclass(slots=True)
@@ -47,8 +63,11 @@ class Hooks:
     may_use_environment: Callable[[str], bool] = lambda waba_id: True
     # The phone_number_id to work on when the caller names none; the first number if None or gone.
     preferred_number: Callable[[], str | None] = lambda: None
-    # (recipient) before every message to Meta, from any path. Raise whatsapp_client.NotSent to stop it.
-    before_send: Callable[[str], Awaitable[None]] | None = None
+    # (message) before every message to Meta, from any path. Raise whatsapp_client.NotSent to stop it.
+    before_send: Callable[[OutgoingMessage], Awaitable[None]] | None = None
+    # (message, error) when a message before_send let through got no acceptance from Meta. With
+    # error.maybe_sent it may still arrive. Must not raise.
+    send_failed: Callable[[OutgoingMessage, Exception], Awaitable[None]] | None = None
 
     # -- Contacts and uploads
     # (session, query, params, sort, order) -> (query, order_by or None). Narrows and sorts the
@@ -65,6 +84,16 @@ class Hooks:
     # (service, owner_id, body) -> (upload, {contact_id: fields}, extra Broadcast columns), or None
     # to use the body's own audience. Add the upload uncommitted; its audience is stored for you.
     broadcast_audience: Callable[..., Awaitable[tuple | None]] | None = None
+    # (session, broadcast, template, phones) -> why it can't send, or None. As a broadcast is created (in
+    # its transaction) and each time its sending starts or resumes. `phones()` pages through the phone
+    # digits still to send to.
+    broadcast_ready: Callable[..., Awaitable[str | None]] | None = None
+    # (broadcast, [(phone, status)]) after each chunk: ACCEPTED, UNKNOWN, FAILED or SKIPPED; None will be
+    # tried again. A chunk cut off by a crash may never be reported.
+    broadcast_chunk_sent: Callable[..., Awaitable[None]] | None = None
+    # (broadcast_id) once a broadcast completed, failed or was cancelled. May run more than once, and a
+    # failed one can be resumed, which calls broadcast_ready again.
+    broadcast_ended: Callable[[str], Awaitable[None]] | None = None
     # (session, [(waba_id, phone_number_id, status)]) once a batch of webhooks' events are stored.
     statuses_stored: Callable[..., Awaitable[None]] | None = None
 

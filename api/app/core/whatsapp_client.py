@@ -5,7 +5,7 @@ from whatsapp_sdk import TEMPLATE_FIELDS, WhatsApp, exchange_code
 from whatsapp_sdk import WhatsAppError as MetaApiError
 
 from app.core.settings import settings
-from app.plugins import hooks
+from app.plugins import OutgoingMessage, hooks
 
 __all__ = ["TEMPLATE_FIELDS", "MetaApiError", "NotSent", "WhatsApp", "connect", "exchange_code"]
 
@@ -17,14 +17,36 @@ class NotSent(MetaApiError):
 class _Client(WhatsApp):
     # Every send in the SDK ends in one of these two.
     async def send_message(self, payload: dict, **options) -> dict:
+        template = payload.get("template") or {}
+        message = OutgoingMessage(
+            to=payload.get("to") or payload.get("recipient") or "", kind=payload.get("type") or "text",
+            phone_number_id=options.get("phone_number_id") or self.phone_number_id or "", waba_id=self.waba_id or "",
+            template=(template.get("name", ""), (template.get("language") or {}).get("code", "")) if template else None,
+            callback_data=payload.get("biz_opaque_callback_data"))
         if hooks.before_send is not None:
-            await hooks.before_send(payload.get("to") or payload.get("recipient") or "")
-        return await super().send_message(payload, **options)
+            await hooks.before_send(message)
+            if message.callback_data != payload.get("biz_opaque_callback_data"):
+                payload = {**payload, "biz_opaque_callback_data": message.callback_data}
+        return await self._watched(message, super().send_message(payload, **options))
 
-    async def send_template_message(self, *, to: str, **message) -> dict:
+    async def send_template_message(self, *, to: str, **options) -> dict:
+        message = OutgoingMessage(
+            to=to, kind="template", phone_number_id=options.get("phone_number_id") or self.phone_number_id or "",
+            waba_id=self.waba_id or "", template=(options.get("name", ""), options.get("language", "")),
+            callback_data=options.get("callback_data"))
         if hooks.before_send is not None:
-            await hooks.before_send(to)
-        return await super().send_template_message(to=to, **message)
+            await hooks.before_send(message)
+            options["callback_data"] = message.callback_data
+        return await self._watched(message, super().send_template_message(to=to, **options))
+
+    @staticmethod
+    async def _watched(message: OutgoingMessage, sending) -> dict:
+        try:
+            return await sending
+        except Exception as error:
+            if hooks.send_failed is not None:
+                await hooks.send_failed(message, error)
+            raise
 
 
 def connect(access_token: str | None = None, **options) -> WhatsApp:
