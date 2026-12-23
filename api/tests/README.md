@@ -15,7 +15,7 @@ The checks keep their existing assertions, fixtures, and database safeguards.
 | `templates/` | Meta payload round trips and template API behavior |
 | `uploads/` | Batch imports, audience retention, expiry, and recovery |
 | `webhooks/` | Reliability, signatures, and access-log redaction |
-| `whatsapp/` | Credential sources, connection handling, and Embedded Signup |
+| `whatsapp/` | Credential sources, connection handling, Embedded Signup, and encrypting stored credentials |
 | `test_plugins` | The plugin contract (`app/plugins.py`), with a plugin that uses all of it |
 
 `workspace.py` holds what an installed plugin may change about signing up, so a plugin can run these
@@ -76,6 +76,9 @@ DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/openping_test
 
 DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/openping_tests_auth \
   uv run python -m tests.auth.test_api_tokens
+
+DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/openping_tests_credentials \
+  uv run python -m tests.whatsapp.test_stored_credentials
 
 DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/openping_tests \
   uv run python -m tests.broadcasts.test_broadcasts_api
