@@ -11,13 +11,13 @@ an installed package with an entry point:
 ```toml
 [project]
 name = "acme"
-dependencies = ["openping-server"]
+dependencies = ["openping-oss"]
 
 [project.entry-points."openping.plugins"]
 acme = "acme.plugin:plugin"
 
 [tool.uv.sources]
-openping-server = { path = "../oss/api", editable = true }
+openping-oss = { path = "../oss/api", editable = true }
 ```
 
 ```python
@@ -50,7 +50,7 @@ uv run python -m app.temporal.workers.flow_worker
 
 A hook that OpenPing no longer has stops startup, so an update can't drop a plugin's behavior silently.
 
-`openping` on PyPI is the client SDK, which calls a running server. The server is `openping-server`.
+`openping` on PyPI is the client SDK, which calls a running server. The server is `openping-oss`.
 
 ## Frontend
 

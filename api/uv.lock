@@ -896,7 +896,7 @@ wheels = [
 ]
 
 [[package]]
-name = "openping-server"
+name = "openping-oss"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [

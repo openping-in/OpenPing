@@ -1,6 +1,6 @@
 [project]
 # Not "openping", which on PyPI is the client SDK. The package it installs is still `app`.
-name = "openping-server"
+name = "openping-oss"
 version = "0.1.0"
 description = "OpenPing's API and workers, installable as a dependency. See app/plugins.py to extend it."
 license = "Apache-2.0"
