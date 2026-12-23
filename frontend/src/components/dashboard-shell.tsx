@@ -28,6 +28,7 @@ const ICON = {
   automation: "M5.5 3.5h2a2 2 0 0 1 2 2v2a2 2 0 0 1-2 2h-2a2 2 0 0 1-2-2v-2a2 2 0 0 1 2-2zM16.5 14.5h2a2 2 0 0 1 2 2v2a2 2 0 0 1-2 2h-2a2 2 0 0 1-2-2v-2a2 2 0 0 1 2-2zM6.5 9.5v2a3 3 0 0 0 3 3h5M17.5 3.5a3 3 0 1 1 0 6 3 3 0 0 1 0-6z",
   campaigns: "M4 10.5v3A1.5 1.5 0 0 0 5.5 15H8l7 4V5L8 9H5.5A1.5 1.5 0 0 0 4 10.5zM18.5 9.5a3.5 3.5 0 0 1 0 5",
   templates: "M7.5 3.5h9a3 3 0 0 1 3 3v11a3 3 0 0 1-3 3h-9a3 3 0 0 1-3-3v-11a3 3 0 0 1 3-3zM8.5 8.5h7M8.5 12h7M8.5 15.5h4",
+  integrations: "M9 3.5V8M15 3.5V8M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0zM12 17v3.5",
   settings: "M12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6zM12 3.5v2M12 18.5v2M3.5 12h2M18.5 12h2M6 6l1.4 1.4M16.6 16.6 18 18M6 18l1.4-1.4M16.6 7.4 18 6",
 }
 
@@ -39,11 +40,24 @@ const MENU: NavItem[] = [
   { id: "automation", label: "Automation", to: "/dashboard/automation", icon: ICON.automation },
   { id: "campaigns", label: "Campaigns", to: "/dashboard/broadcasts", icon: ICON.campaigns },
   { id: "templates", label: "Templates", to: "/dashboard/templates", icon: ICON.templates },
+  { id: "integrations", label: "Integrations", to: "/dashboard/integrations", icon: ICON.integrations },
 ]
 const GENERAL: NavItem[] = [
   ...MORE_GENERAL,
   { id: "settings", label: "Settings", to: "/dashboard/settings", icon: ICON.settings },
 ]
+
+// Integrations stays out of the menu and the search until the API turns it on.
+function useTurnedOn() {
+  const { user } = useRouteContext({ from: "/dashboard" })
+  return (to: string) => to !== "/dashboard/integrations" || !!user.integrations_enabled
+}
+
+function useShown() {
+  const allowed = useNavFilter()
+  const turnedOn = useTurnedOn()
+  return (to: string) => allowed(to) && turnedOn(to)
+}
 
 function Icon({ d, active }: { d: string; active?: boolean }) {
   return (
@@ -56,7 +70,7 @@ function Icon({ d, active }: { d: string; active?: boolean }) {
 function Sidebar() {
   const [open, setOpen] = useState(false)
   const path = useRouterState({ select: (s) => s.location.pathname })
-  const shown = useNavFilter()
+  const shown = useShown()
   const isActive = (to: string) => (to === "/dashboard" ? path === "/dashboard" || path === "/dashboard/" : path.startsWith(to))
 
   const row = "relative flex min-h-[42px] items-center gap-3 rounded-xl px-4 text-[15px] no-underline"
@@ -130,6 +144,7 @@ const SHORTCUTS: Shortcut[] = [
   { label: "Automation", sub: "Page", words: "flows chatbot bot workflows", to: "/dashboard/automation" },
   { label: "Campaigns", sub: "Page", words: "broadcasts bulk send", to: "/dashboard/broadcasts" },
   { label: "Templates", sub: "Page", words: "message templates meta", to: "/dashboard/templates" },
+  { label: "Integrations", sub: "Page", words: "connect google sheets apps connectors", to: "/dashboard/integrations" },
   { label: "Settings", sub: "Page", words: "account preferences", to: "/dashboard/settings" },
   { label: "Profile", sub: "Settings", words: "name email phone account edit", to: "/dashboard/settings", hash: "profile" },
   { label: "Password", sub: "Settings", words: "change security login", to: "/dashboard/settings", hash: "password" },
@@ -150,6 +165,7 @@ const get = (path: string) => fetch(`${API}${path}`, { credentials: "include" })
 function GlobalSearch() {
   const navigate = useNavigate()
   const more = useSearchExtras()
+  const turnedOn = useTurnedOn()
   const input = useRef<HTMLInputElement>(null)
   const [query, setQuery] = useState("")
   const [open, setOpen] = useState(false)
@@ -226,7 +242,7 @@ function GlobalSearch() {
   const records = pending ? [] : found.hits
   const hits: Hit[] = q
     ? [
-        ...SHORTCUTS.filter((s) => more.shows(s.to, s.hash) && matches(`${s.label} ${s.sub} ${s.words}`, q)).slice(0, 6).map((s) => ({
+        ...SHORTCUTS.filter((s) => turnedOn(s.to) && more.shows(s.to, s.hash) && matches(`${s.label} ${s.sub} ${s.words}`, q)).slice(0, 6).map((s) => ({
           id: `s:${s.label}`, group: "Pages & settings", label: s.label, sub: s.sub, go: () => navigate({ to: s.to, hash: s.hash }),
         })),
         ...records,
@@ -405,7 +421,7 @@ function TopBar() {
 // Mobile: the sidebar is hidden, so the menu becomes a scrollable strip under the top bar.
 function MobileNav() {
   const path = useRouterState({ select: (s) => s.location.pathname })
-  const shown = useNavFilter()
+  const shown = useShown()
   return (
     <nav aria-label="Primary" className="flex gap-1 overflow-x-auto rounded-[20px] bg-[var(--op-panel)] p-1.5 md:hidden">
       {[...MENU, ...GENERAL].filter((n) => shown(n.to)).map((n) => {

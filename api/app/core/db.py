@@ -251,6 +251,7 @@ def load_models() -> None:
     from app.models import broadcasts as broadcasts_model  # noqa: F401
     from app.models import contacts as contacts_model  # noqa: F401
     from app.models import flows as flow_workflow_model  # noqa: F401
+    from app.models import integrations as integrations_model  # noqa: F401
     from app.models import sessions as sessions_model  # noqa: F401
     from app.models import templates as templates_model  # noqa: F401
     from app.models import uploads as uploads_model  # noqa: F401
@@ -261,20 +262,27 @@ def load_models() -> None:
     plugins.setup()  # and the plugins' tables and columns
 
 
+_ENCRYPTED_COLUMNS = (
+    ("whatsapp_connections", "access_token", "app_secret"),
+    ("integration_connections", "access_token", "refresh_token"),
+)
+
+
 async def _encrypt_stored_credentials(conn) -> None:
     """Encrypts rows saved as plain text or with an earlier key. Reading every row stops a wrong
     key here, at startup, instead of on the first send."""
     if settings.credentials_key_is_public:
         logger.warning("CREDENTIALS_ENCRYPTION_KEY is not set or is the public default, so it does not protect "
-                       "stored WhatsApp credentials. Set your own; stored credentials move to it at the next start.")
+                       "stored credentials. Set your own; stored credentials move to it at the next start.")
     # Locked, so a token saved meanwhile isn't overwritten with the one read here.
-    rows = (await conn.execute(text("SELECT id, access_token, app_secret FROM whatsapp_connections FOR UPDATE"))).all()
-    for row_id, *stored in rows:
-        plain = [decrypt_secret(value) for value in stored]
-        if any(map(needs_encrypting, stored)):
-            token, secret = map(encrypt_secret, plain)
-            await conn.execute(text("UPDATE whatsapp_connections SET access_token = :token, app_secret = :secret WHERE id = :id"),
-                               {"token": token, "secret": secret, "id": row_id})
+    for table, first, second in _ENCRYPTED_COLUMNS:
+        rows = (await conn.execute(text(f"SELECT id, {first}, {second} FROM {table} FOR UPDATE"))).all()
+        for row_id, *stored in rows:
+            plain = [decrypt_secret(value) for value in stored]
+            if any(map(needs_encrypting, stored)):
+                a, b = map(encrypt_secret, plain)
+                await conn.execute(text(f"UPDATE {table} SET {first} = :a, {second} = :b WHERE id = :id"),
+                                   {"a": a, "b": b, "id": row_id})
 
 
 async def init_db() -> None:

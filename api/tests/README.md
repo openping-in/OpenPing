@@ -11,6 +11,7 @@ The checks keep their existing assertions, fixtures, and database safeguards.
 | `contacts/` | Sheet parsing, phone normalization, contacts shared by users, one per phone and WABA |
 | `discord/` | Bot startup, reconnects, a rejected token, shutdown, and `/ping` registration |
 | `flows/` | Message step settings, Cloud API payloads, how a flow run follows them, which messages start a flow, and keeping the WhatsApp token out of Temporal history |
+| `integrations/` | The Integrations flag, connecting and disconnecting Google accounts, and their stored tokens |
 | `inbox/` | Inbox integration and authenticated WebSocket updates |
 | `templates/` | Meta payload round trips and template API behavior |
 | `uploads/` | Batch imports, audience retention, expiry, and recovery |
@@ -79,6 +80,9 @@ DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/openping_test
 
 DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/openping_tests_credentials \
   uv run python -m tests.whatsapp.test_stored_credentials
+
+DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/openping_tests_integrations \
+  uv run python -m tests.integrations.test_google_connect
 
 DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/openping_tests \
   uv run python -m tests.broadcasts.test_broadcasts_api

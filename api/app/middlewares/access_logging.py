@@ -1,4 +1,4 @@
-"""Keep webhook handshake credentials out of Uvicorn's request logs."""
+"""Keep webhook handshake and OAuth credentials out of Uvicorn's request logs."""
 
 import logging
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -14,7 +14,7 @@ class RedactQuerySecrets(logging.Filter):
             return True
         parts = urlsplit(path)
         parameters = parse_qsl(parts.query, keep_blank_values=True)
-        sensitive = {"hub.verify_token", "hub_verify_token", "access_token", "token"}
+        sensitive = {"hub.verify_token", "hub_verify_token", "access_token", "token", "code", "state"}
         if any(key.lower() in sensitive for key, _ in parameters):
             query = urlencode([
                 (key, "REDACTED" if key.lower() in sensitive else value)

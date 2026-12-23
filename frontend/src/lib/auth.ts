@@ -16,6 +16,8 @@ export type MeUser = {
   phone?: { country_code: string; number: string }
   password_changed_at?: string | null
   created_at?: string
+  // ENABLE_INTEGRATION_FEATURE on the API. Off: no Integrations page.
+  integrations_enabled?: boolean
 } & UserExtra
 
 // Resolve the HTTP-only session through the API; failures count as signed out.

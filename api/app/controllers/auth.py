@@ -48,7 +48,7 @@ def profile(user: User) -> dict:
 
 def me(request: Request) -> dict:
     # Use the validated middleware user rather than a second lookup.
-    return profile(current_user(request))
+    return profile(current_user(request)) | {"integrations_enabled": settings.enable_integration_feature}
 
 
 async def update_profile(request: Request, body: UpdateProfileRequest, service: AuthService) -> dict:

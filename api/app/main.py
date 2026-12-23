@@ -15,6 +15,7 @@ from app.core import queue as send_queue
 from app.routers.broadcasts import router as broadcasts_router
 from app.routers.contacts import router as contacts_router
 from app.routers.flows import router as flows_router
+from app.routers.integrations import router as integrations_router
 from app.core.db import init_db
 from app.core import discord_bot
 from app.core.db import engine
@@ -88,6 +89,7 @@ app.include_router(auth_router)
 app.include_router(broadcasts_router)
 app.include_router(contacts_router)
 app.include_router(flows_router)
+app.include_router(integrations_router)
 app.include_router(templates_router)
 app.include_router(uploads_router)
 app.include_router(webhooks_router)
