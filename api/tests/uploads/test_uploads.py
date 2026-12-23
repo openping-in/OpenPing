@@ -37,6 +37,7 @@ MAPPING = {"name": "Full Name", "phone_number": "Mobile"}
 async def run() -> int:
     if not settings.database_url.rsplit("/", 1)[-1].startswith("openping_tests"):
         raise RuntimeError("Set DATABASE_URL to the isolated openping_tests database")
+    settings.meta_waba_id = f"waba-{RUN}"
     from app import main
     from app.workers import upload_importer as importer
 

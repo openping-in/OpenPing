@@ -13,8 +13,9 @@ async def list_contacts(
     q: str | None = None,
     sort: str = "id",
     order: str = "desc",
+    params=(),
 ) -> dict:
-    contacts, total = await service.list_contacts(q, sort, order, offset, limit)
+    contacts, total = await service.list_contacts(q, sort, order, offset, limit, params)
     return {"contacts": contacts, "total": total}
 
 

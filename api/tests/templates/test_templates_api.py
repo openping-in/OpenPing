@@ -26,6 +26,7 @@ from app.core.security import hash_password
 from app.core.settings import settings
 from app.models.users import User
 from app.core import whatsapp_client as whatsapp
+from tests import workspace
 
 RUN = uuid4().hex[:8]
 PASSWORD = secrets.token_urlsafe(24)
@@ -401,13 +402,12 @@ async def identity(client, fail) -> None:
     if response.status_code not in (403, 422):
         fail(f"signup with an over-long password should be 422/403, got {response.status_code}")
 
-    # Signup is bootstrap-only: this workspace already has an owner.
     response = await client.post(
         "/auth/admin-signup",
         json={**USER, "email": f"third-{RUN}@openping.local", "password": "a-fine-password"},
     )
-    if response.status_code != 403:
-        fail(f"a second admin signup should be 403, got {response.status_code}")
+    if response.status_code != workspace.second_signup:
+        fail(f"a second admin signup should be {workspace.second_signup}, got {response.status_code}")
 
 
 async def create_owner() -> int:
@@ -421,7 +421,8 @@ async def create_owner() -> int:
         await session.commit()
         await session.refresh(user)
         assert user.id is not None
-        return user.id
+    await workspace.own(engine, user.id, settings.meta_waba_id)
+    return user.id
 
 
 async def cleanup(user_id: int) -> None:
@@ -438,8 +439,9 @@ async def cleanup(user_id: int) -> None:
 async def run() -> int:
     # The no-Meta cases must stay offline even when a real connection is
     # present in .env or the database. Never submit test templates upstream.
+    # No token keeps them offline.
     settings.meta_access_token = ""
-    settings.meta_waba_id = ""
+    settings.meta_waba_id = f"waba-{RUN}"
     from app import main
     from app.core import whatsapp_connection
 

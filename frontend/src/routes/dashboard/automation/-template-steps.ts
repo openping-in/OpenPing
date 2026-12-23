@@ -53,7 +53,7 @@ export const fitsFallback = (t: Template) => !["CALL_PERMISSION_REQUEST", "AUTHE
 
 /** Why a template can't be sent from a flow, or null. */
 export function unsupportedReason(t: Template): string | null {
-  if (t.components?.unsupported?.length) return "it has parts OpenPing can’t send yet"
+  if (t.components?.unsupported?.length) return "it has parts we can’t send yet"
   return null
 }
 

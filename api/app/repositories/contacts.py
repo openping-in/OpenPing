@@ -9,6 +9,7 @@ from app.models.contacts import Contact, OptOut, blocks, phone_digits
 from app.core.db import lock
 from app.models.templates import utcnow
 from app.core.whatsapp_connection import active_waba_id
+from app.plugins import hooks
 
 _SORTABLE = {"id": Contact.id, "name": Contact.name}
 
@@ -18,6 +19,19 @@ _OPTED_OUT_IDS = text("""
     SELECT c.id::text FROM opt_outs o JOIN contacts c ON c.phone_digits = o.phone
     WHERE o.waba_id = :waba AND (o.suppressed OR (:marketing AND o.marketing_stopped))
 """)
+
+
+# Skips a number the WABA already has: the unique index would refuse it.
+_MOVE_ALL = text("""
+    UPDATE contacts n SET waba_id = CAST(:waba AS VARCHAR)
+    WHERE n.waba_id IS DISTINCT FROM CAST(:waba AS VARCHAR)
+      AND NOT EXISTS (SELECT 1 FROM contacts c WHERE c.waba_id IS NOT DISTINCT FROM CAST(:waba AS VARCHAR)
+                      AND c.phone_digits = n.phone_digits AND n.phone_digits <> '')
+""")
+
+
+def in_waba(waba_id: str | None):
+    return Contact.waba_id.is_(None) if waba_id is None else Contact.waba_id == waba_id
 
 
 class ContactRepository:
@@ -30,16 +44,20 @@ class ContactRepository:
     async def get(self, contact_id: str) -> Contact | None:
         return await self.session.get(Contact, contact_id)
 
-    async def get_by_phone_digits(self, digits: str) -> Contact:
-        return (await self.session.exec(select(Contact).where(Contact.phone_digits == digits))).one()
+    async def get_by_phone_digits(self, waba_id: str | None, digits: str) -> Contact:
+        return (await self.session.exec(select(Contact).where(in_waba(waba_id), Contact.phone_digits == digits))).one()
 
-    async def find_by_phone_digits(self, digits: str) -> Contact | None:
-        return (await self.session.exec(select(Contact).where(Contact.phone_digits == digits))).first()
+    async def find_by_phone_digits(self, waba_id: str | None, digits: str) -> Contact | None:
+        return (await self.session.exec(select(Contact).where(in_waba(waba_id), Contact.phone_digits == digits))).first()
 
-    async def insert_phone_if_absent(self, name: str, phone: dict, created_by: str) -> None:
+    async def insert_phone_if_absent(self, waba_id: str | None, name: str, phone: dict, created_by: str) -> None:
         await self.session.execute(
-            insert(Contact).values(name=name, phone=phone, created_by=created_by).on_conflict_do_nothing()
+            insert(Contact).values(waba_id=waba_id, name=name, phone=phone, created_by=created_by)
+            .on_conflict_do_nothing()
         )
+
+    async def move_all(self, waba_id: str | None) -> None:
+        await self.session.execute(_MOVE_ALL, {"waba": waba_id})
 
     async def has_opt_out(self, waba_id: str | None, phone: str, *, marketing: bool = False) -> bool:
         """A suppression (blocks every send), or with marketing=True Meta's marketing stop."""
@@ -69,10 +87,10 @@ class ContactRepository:
     async def opted_out_contact_ids(self, waba_id: str | None, *, marketing: bool) -> list[str]:
         return list((await self.session.execute(_OPTED_OUT_IDS, {"waba": waba_id, "marketing": marketing})).scalars().all())
 
-    async def ids_by_phone_digits(self, digits: set[str]) -> dict[str, str]:
+    async def ids_by_phone_digits(self, waba_id: str | None, digits: set[str]) -> dict[str, str]:
         return dict(
             (await self.session.execute(
-                select(Contact.phone_digits, Contact.id).where(Contact.phone_digits.in_(digits))
+                select(Contact.phone_digits, Contact.id).where(in_waba(waba_id), Contact.phone_digits.in_(digits))
             )).all()
         )
 
@@ -85,7 +103,7 @@ class ContactRepository:
             select(Contact.id).where(or_(*conditions)).order_by(Contact.id).limit(limit))).all())
 
     async def search(
-        self, q: str | None, sort: str, order: str, offset: int, limit: int
+        self, q: str | None, sort: str, order: str, offset: int, limit: int, params=()
     ) -> tuple[list[Contact], int]:
         query = select(Contact)
         if q:
@@ -98,13 +116,18 @@ class ContactRepository:
                     Contact.facebook_user_id.ilike(like),
                 )
             )
+        first = None
+        if hooks.refine_contacts is not None:
+            query, first = await hooks.refine_contacts(self.session, query, params, sort, order)
         total = (
             await self.session.exec(select(func.count()).select_from(query.subquery()))
         ).one()
         sort_column = _SORTABLE.get(sort, Contact.id)
         sort_column = sort_column.asc() if order == "asc" else sort_column.desc()
+        # Ties broken by ID, so pages don't overlap.
+        ordering = (first, Contact.id.desc()) if first is not None else (sort_column,)
         rows = (
-            await self.session.exec(query.order_by(sort_column).offset(offset).limit(limit))
+            await self.session.exec(query.order_by(*ordering).offset(offset).limit(limit))
         ).all()
         return list(rows), total
 
@@ -143,17 +166,17 @@ class ContactRepository:
             .values(suppressed=False)
         )
 
-    async def insert_new(self, rows: list[dict], created_by: str) -> list[str]:
+    async def insert_new(self, rows: list[dict], created_by: str, waba_id: str | None) -> list[str]:
         """Return IDs of newly inserted numbers; preserve existing contacts and sort inserts to
         prevent concurrent deadlocks."""
         rows = sorted(rows, key=lambda row: phone_digits(row["phone"]))
         result = await self.session.execute(
             insert(Contact)
-            .values([{**row, "created_by": created_by} for row in rows])
+            .values([{**row, "created_by": created_by, "waba_id": waba_id} for row in rows])
             .on_conflict_do_nothing(
                 # A literal, not a bound parameter: PostgreSQL's generic plan
                 # (from the 6th run on) can't match a parameter to the index.
-                index_elements=["phone_digits"], index_where=text("phone_digits <> ''")
+                index_elements=["waba_id", "phone_digits"], index_where=text("phone_digits <> ''")
             )
             .returning(Contact.id)
         )

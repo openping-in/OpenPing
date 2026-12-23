@@ -9,8 +9,8 @@ from sqlmodel import Field, SQLModel
 from app.models.ids import id_field, ref
 from app.models.templates import utcnow
 
-# Generated digits match phone_digits(); uq_contacts_phone_digits enforces one shared contact
-# per number.
+# Generated digits match phone_digits(); uq_contacts_waba_phone_digits enforces one contact per
+# number in each WABA.
 PHONE_DIGITS_SQL = (
     "regexp_replace(coalesce(phone->>'country_code', ''), '\\D', '', 'g')"
     " || regexp_replace(coalesce(phone->>'number', ''), '\\D', '', 'g')"
@@ -27,9 +27,12 @@ class Contact(SQLModel, table=True):
     phone_digits: Optional[str] = Field(
         default=None, sa_column=Column(String, Computed(PHONE_DIGITS_SQL, persisted=True))
     )
+    # The WABA the contact belongs to; NULL while none is connected
+    # (services/contacts.py follow_connection).
+    waba_id: Optional[str] = Field(default=None, index=True)
     instagram_username: Optional[str] = None
     facebook_user_id: Optional[str] = None
-    created_by: str = ref("users", description="The user who added this number first. Contacts are shared.")
+    created_by: str = ref("users", description="The user who added this number first. Contacts are shared within the WABA.")
 
 
 def phone_digits(phone: dict | None) -> str:

@@ -35,6 +35,7 @@ from app.models.templates import utcnow
 from app.workers import webhook_worker as ingress
 from app.core import whatsapp_client as whatsapp
 from app.models.whatsapp import WhatsAppConnection
+from tests import workspace
 from tests.auth.accounts import login_cookie
 from tests.broadcasts.test_broadcasts_api import seed, UNLIMITED, use_clickhouse, drop_clickhouse
 
@@ -569,6 +570,7 @@ async def run():
                     other = User(**{**original.model_dump(exclude={"id"}), "email": "other-inbox-agent@tests.local"})
                     session.add(other); await session.commit()
                     other_actor = other.id
+                await workspace.join(engine, other_actor, actor)
                 client.cookies.set(settings.jwt_cookie_name, await login_cookie(other_actor))
                 page = (await client.get(f"/inbox/conversations/{cid}/messages")).json()
                 quoted = next(m for m in page["messages"] if m["wamid"] == "wamid.legacy-reply")

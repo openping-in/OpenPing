@@ -8,14 +8,18 @@ The checks keep their existing assertions, fixtures, and database safeguards.
 | `analytics/` | Campaign reports, ClickHouse schema, event deduplication, and outages |
 | `auth/` | Editing your profile and business details, the address you sign in with, changing your password, the devices you're signed in on, and API tokens |
 | `broadcasts/` | Payloads, media, pacing, API behavior, the Temporal workflow, crash recovery, and duplicate sends |
-| `contacts/` | Sheet parsing, phone normalization, and shared contact uniqueness |
+| `contacts/` | Sheet parsing, phone normalization, contacts shared by users, one per phone and WABA |
 | `discord/` | Bot startup, reconnects, a rejected token, shutdown, and `/ping` registration |
-| `flows/` | Message step settings, Cloud API payloads, how a flow run follows them, and keeping the WhatsApp token out of Temporal history |
+| `flows/` | Message step settings, Cloud API payloads, how a flow run follows them, which messages start a flow, and keeping the WhatsApp token out of Temporal history |
 | `inbox/` | Inbox integration and authenticated WebSocket updates |
 | `templates/` | Meta payload round trips and template API behavior |
 | `uploads/` | Batch imports, audience retention, expiry, and recovery |
 | `webhooks/` | Reliability, signatures, and access-log redaction |
 | `whatsapp/` | Credential sources, connection handling, and Embedded Signup |
+| `test_plugins` | The plugin contract (`app/plugins.py`), with a plugin that uses all of it |
+
+`workspace.py` holds what an installed plugin may change about signing up, so a plugin can run these
+suites against itself.
 
 ## Offline checks
 
@@ -39,6 +43,7 @@ uv run python -m tests.inbox.test_message_summary
 uv run python -m tests.inbox.test_campaign_media
 uv run python -m tests.flows.test_flow_messages
 uv run python -m tests.flows.test_flow_workflow
+uv run python -m tests.flows.test_flow_trigger_sources
 # Downloads Temporal's dev server on first run.
 uv run python -m tests.flows.test_flow_steps
 ```

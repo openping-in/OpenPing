@@ -21,6 +21,7 @@ from app.temporal.workflows.broadcast_workflow import BroadcastWorkflow
 from app.temporal.workflows.flow_workflow import FlowWorkflow
 from app.core.whatsapp_connection import load_into_settings
 from app.models.templates import utcnow
+from app.plugins import hooks, setup as setup_plugins
 
 logger = logging.getLogger(__name__)
 
@@ -56,16 +57,20 @@ async def sweep_forever() -> None:
 
 async def main() -> None:
     logging.basicConfig(level=logging.INFO)
+    setup_plugins()
     async with AsyncSession(engine) as session:
         await load_into_settings(session, validate_environment=True)
     await clickhouse.init_clickhouse()
+    client = await get_client()
     worker = Worker(
-        await get_client(),
+        client,
         task_queue=FLOW_TASK_QUEUE,
-        workflows=[FlowWorkflow, BroadcastWorkflow],
+        workflows=[FlowWorkflow, BroadcastWorkflow, *hooks.flow_workflows],
         activities=[send_template_message, send_session_message, keyword_trigger, register_wait, clear_wait, last_inbound, one_time_code,
-                    *BROADCAST_ACTIVITIES],
+                    *BROADCAST_ACTIVITIES, *hooks.flow_activities],
     )
+    if hooks.worker_started is not None:
+        await hooks.worker_started(client, FLOW_TASK_QUEUE)
     stop = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         asyncio.get_running_loop().add_signal_handler(sig, stop.set)

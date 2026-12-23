@@ -49,7 +49,7 @@ export function parseSignupMessage(origin: string, data: unknown): SignupEvent |
   if (message.event === "CANCEL") return { kind: "cancel", step: String(fields.current_step ?? "") }
   if (message.event === "ERROR") return { kind: "error", message: String(fields.error_message ?? "Meta reported an error.") }
   // FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING and anything newer: OpenPing does not support them.
-  return { kind: "error", message: "OpenPing supports WhatsApp Cloud API numbers only, not the WhatsApp Business app." }
+  return { kind: "error", message: "Only WhatsApp Cloud API numbers are supported, not the WhatsApp Business app." }
 }
 
 let sdk: Promise<FacebookSdk> | null = null

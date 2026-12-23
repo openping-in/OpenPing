@@ -5,8 +5,10 @@ import { Dialog, Popover } from "radix-ui";
 import { API } from "@/lib/api";
 import { connectInboxLive, type InboxLiveState } from "@/lib/inbox-live";
 import type { TemplateComponents } from "@/lib/template-preview";
-import { Avatar, Skeleton, SkeletonRows, Soon, confirmAction } from "@/components/op";
+import { Avatar, Skeleton, SkeletonRows, confirmAction } from "@/components/op";
 import { TemplatePreview } from "@/components/template-preview";
+import { ContactButton, ContactPanel } from "@/ext/inbox";
+import { CONTACTS_LABEL } from "@/ext/shell";
 
 export const Route = createFileRoute("/dashboard/inbox/")({
   // ?c=<conversation id> opens that chat, e.g. from Message on the Contacts page.
@@ -45,7 +47,7 @@ type Template = {
 };
 type Values = { header: Record<string, string>; body: Record<string, string>; buttons: Record<string, string> };
 const NO_VALUES: Values = { header: {}, body: {}, buttons: {} };
-const INBOX_CHANGED = "openping:inbox-changed";
+const INBOX_CHANGED = "app:inbox-changed";
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API}${path}`, { credentials: "include", ...init });
@@ -479,7 +481,7 @@ function Inbox() {
               {c && <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--op-muted)]">{c.phone && <span>+{c.phone}</span>}<Session key={c.id} c={c} /></div>}
             </div>
           </div>
-          {c?.contact_id && c.phone && <Link to="/dashboard/contacts" search={{ q: c.phone }} aria-label="View contact" className="flex min-h-[38px] flex-none items-center gap-2 rounded-full border border-[var(--op-line-3)] bg-[var(--op-card)] px-2.5 text-[13px] font-semibold text-[var(--op-ink)] no-underline sm:px-3.5"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--op-ink)" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M9.5 5a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7zM3.5 19.5c.8-3.2 3.2-5 6-5s5.2 1.8 6 5" /></svg><span className="hidden sm:inline">View contact</span></Link>}
+          {c?.contact_id && <ContactButton contactId={c.contact_id} name={name} phone={c.phone} className="flex min-h-[38px] flex-none items-center gap-2 rounded-full border border-[var(--op-line-3)] bg-[var(--op-card)] px-2.5 text-[13px] font-semibold text-[var(--op-ink)] no-underline sm:px-3.5"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--op-ink)" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M9.5 5a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7zM3.5 19.5c.8-3.2 3.2-5 6-5s5.2 1.8 6 5" /></svg><span className="hidden sm:inline">View contact</span></ContactButton>}
         </header>
         {threadError && <p role="alert" className="border-b border-[var(--op-line-2)] px-5 py-3 text-sm text-destructive">{threadError}</p>}
         <div ref={scroll} onScroll={(e) => { const el = e.currentTarget; setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 120); void markRead(); }} className="op-wa-wall flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-4 py-3 sm:px-[6%]" aria-live="polite">
@@ -543,7 +545,7 @@ function Inbox() {
         <div className="flex items-center gap-2.5 border-b border-[var(--op-line-2)] px-0.5 py-2.5"><span className="flex-1 text-[var(--op-muted)]">Last message in</span><span className="font-medium">{c.last_inbound_at ? when(c.last_inbound_at) : "—"}</span></div>
         <div className="flex items-center gap-2.5 px-0.5 py-2.5"><span className="flex-1 text-[var(--op-muted)]">Contact</span>{c.contact_id ? <Link to="/dashboard/contacts" search={{ q: c.phone ?? undefined }} className="font-semibold">In contacts</Link> : <span className="font-medium">Not saved</span>}</div>
       </div>
-      <div className="op-soon flex flex-col items-center gap-2 rounded-2xl p-4 text-center text-[13px] text-[var(--op-muted)]"><Soon />Lifetime value, orders, tags and notes</div>
+      <ContactPanel contactId={c.contact_id} name={name} />
     </aside>}
   </div>;
 }
@@ -741,6 +743,6 @@ function StartConversation({ onOpen }: { onOpen: (contactId: string) => Promise<
       <Avatar name={x.name} size={30} />
       <span className="flex min-w-0 flex-col"><span className="truncate text-[13px] font-semibold">{x.name}</span><span className="text-[11px] text-[var(--op-muted)]">+{[x.phone?.country_code, x.phone?.number].filter(Boolean).join(" ")}</span></span>
     </button>)}
-    {found && !found.length && <p className="m-0 px-1 py-1 text-xs text-[var(--op-muted)]">No contacts match. Add them on the <Link to="/dashboard/contacts" className="font-semibold text-[#C2410C]">Contacts</Link> page.</p>}
+    {found && !found.length && <p className="m-0 px-1 py-1 text-xs text-[var(--op-muted)]">No contacts match. Add them on the <Link to="/dashboard/contacts" className="font-semibold text-[#C2410C]">{CONTACTS_LABEL}</Link> page.</p>}
   </div>;
 }

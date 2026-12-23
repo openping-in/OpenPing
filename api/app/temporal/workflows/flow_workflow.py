@@ -116,6 +116,8 @@ class FlowWorkflow:
                 **ACTIVITY_OPTIONS,
             )
             return "out" if matched else None
+        if (run := NODE_CATALOG[node["type"]].run) is not None:
+            return await run(props, data)
         if NODE_CATALOG[node["type"]].group == "templates":
             return await self._send_template(node, data)
         if NODE_CATALOG[node["type"]].window == "session":

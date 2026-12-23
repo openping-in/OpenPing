@@ -1,13 +1,16 @@
-"""Resolve env or DB credentials without mixing; mirror per process into settings.meta_*,
-refreshed by connection GET."""
+"""Resolve env or DB credentials without mixing. settings.meta_* mirrors the process-wide
+connection, refreshed by connection GET; resolve() picks the one a request or job works on."""
 
 import logging
 import secrets
+from contextvars import ContextVar
 from datetime import datetime
 
+from sqlalchemy import text
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.settings import settings
+from app.plugins import hooks
 from app.core.settings import Settings
 from app.models.templates import utcnow
 from app.core import whatsapp_client as whatsapp
@@ -19,6 +22,10 @@ logger = logging.getLogger(__name__)
 _configured = Settings()
 _configuration_error: str | None = None
 _environment_phone: dict = {}
+# Per task, so concurrent requests for different numbers never share credentials.
+_current: ContextVar[WhatsAppConnection | None] = ContextVar("whatsapp_connection", default=None)
+_NOT_CONNECTED = WhatsAppConnection(access_token="", waba_id="", phone_number_id="", app_secret="",
+                                    webhook_verify_token="")
 
 
 def uses_environment(config: Settings | None = None) -> bool:
@@ -64,8 +71,57 @@ def apply_to_settings(connection: WhatsAppConnection | None) -> None:
     )
 
 
-async def get_connection(session: AsyncSession) -> WhatsAppConnection | None:
-    return await WhatsAppConnectionRepository(session).get()
+def _mirror() -> WhatsAppConnection:
+    return WhatsAppConnection(
+        access_token=settings.meta_access_token, waba_id=settings.meta_waba_id,
+        phone_number_id=settings.meta_phone_number_id, app_secret=settings.meta_app_secret,
+        webhook_verify_token=settings.meta_webhook_verify_token,
+    )
+
+
+def current() -> WhatsAppConnection:
+    """The connection this task last resolved, else the process-wide one in settings."""
+    return _current.get() or _mirror()
+
+
+def configured(*, sending: bool = False) -> bool:
+    """settings.meta_configured (or meta_sending_configured) for this task's connection."""
+    connection = current()
+    return bool(connection.access_token and connection.waba_id and (connection.phone_number_id or not sending))
+
+
+async def get_connection(
+    session: AsyncSession, *, waba_id: str | None = None, phone_number_id: str | None = None
+) -> WhatsAppConnection | None:
+    return await WhatsAppConnectionRepository(session).get(waba_id=waba_id, phone_number_id=phone_number_id)
+
+
+async def resolve(
+    session: AsyncSession, *, waba_id: str | None = None, phone_number_id: str | None = None
+) -> WhatsAppConnection | None:
+    """The preferred (else first) connection, or the first with this number and/or WABA; None if
+    none matches. It becomes this task's connection: Graph calls after it use its credentials."""
+    connection = None
+    if not uses_environment():
+        picked = hooks.preferred_number() if waba_id is None and phone_number_id is None else None
+        if picked:
+            connection = await get_connection(session, waba_id=None, phone_number_id=picked)
+        connection = connection or await get_connection(session, waba_id=waba_id, phone_number_id=phone_number_id)
+    if connection is None and (uses_environment() or (settings.app_env != "production" and not await any_stored(session))):
+        # The environment's connection; in development also the startup one while nothing is stored.
+        mirror = _mirror()
+        if mirror.waba_id and waba_id in (None, mirror.waba_id) and phone_number_id in (None, mirror.phone_number_id) \
+                and hooks.may_use_environment(mirror.waba_id):
+            connection = mirror
+    # Bound even when nothing matched, so later Graph calls fail as not connected instead of
+    # falling back to another number's credentials.
+    _current.set(connection or _NOT_CONNECTED)
+    return connection
+
+
+async def any_stored(session: AsyncSession) -> bool:
+    """Whether any connection is stored, whoever may see it: raw SQL, so no ORM filter applies."""
+    return bool((await session.execute(text("SELECT EXISTS (SELECT 1 FROM whatsapp_connections)"))).scalar())
 
 
 async def load_into_settings(
@@ -99,13 +155,6 @@ async def load_into_settings(
     connection = await get_connection(session)
     apply_to_settings(connection)
     return connection
-
-
-async def reload_into_settings(session: AsyncSession) -> None:
-    """For a worker process: pick up a connection saved or changed in the api since it started.
-    Keeps the worker's startup credentials while nothing is connected in development."""
-    if await get_connection(session) is not None or uses_environment() or settings.app_env == "production":
-        await load_into_settings(session)
 
 
 class AppSecretMismatch(whatsapp.MetaApiError):
@@ -230,6 +279,8 @@ async def save_connection(
 
     connection = await repo.save(connection)
     apply_to_settings(connection)
+    await _contacts_follow(session)
+    await session.refresh(connection)  # the commit above expired it
     return connection
 
 
@@ -239,6 +290,13 @@ async def delete_connection(session: AsyncSession) -> None:
     if connection is not None:
         await repo.delete(connection)
     apply_to_settings(None)
+    await _contacts_follow(session)
+
+
+async def _contacts_follow(session: AsyncSession) -> None:
+    from app.repositories.contacts import ContactRepository  # they import this module
+    from app.services.contacts import ContactService
+    await ContactService(ContactRepository(session)).follow_connection()
 
 
 def token_hint(token: str) -> str:
@@ -265,22 +323,23 @@ def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if value else None
 
 
-async def active_scope(session: AsyncSession) -> tuple[str, str, WhatsAppConnection | None]:
-    """(waba_id, phone_number_id, stored connection) of the number this process sends from."""
-    connection = await get_connection(session)
-    # Read the authoritative row on each access; another API process may have changed it.
-    if connection and not uses_environment():
-        return connection.waba_id, connection.phone_number_id, connection
-    if not connection and not uses_environment() and settings.app_env == "production":
+async def connected_numbers(session: AsyncSession) -> set[str]:
+    """Every connected phone_number_id."""
+    stored = [] if uses_environment() else await WhatsAppConnectionRepository(session).numbers()
+    return set(stored or [settings.meta_phone_number_id]) - {""}
+
+
+async def active_scope(
+    session: AsyncSession, *, waba_id: str | None = None, phone_number_id: str | None = None
+) -> tuple[str, str, WhatsAppConnection | None]:
+    """(waba_id, phone_number_id, connection) to work on, see resolve. Reads the authoritative
+    row on each access; another API process may have changed it."""
+    connection = await resolve(session, waba_id=waba_id, phone_number_id=phone_number_id)
+    if connection is None:
         return "", "", None
-    return settings.meta_waba_id, settings.meta_phone_number_id, connection
+    return connection.waba_id, connection.phone_number_id, connection
 
 
 async def active_waba_id(session: AsyncSession) -> str | None:
-    """The connected WABA, read from the stored row: another API process may have changed it
-    since this one mirrored it into settings."""
-    waba_id, _, connection = await active_scope(session)
-    if connection is not None and not uses_environment():
-        # Graph calls read settings; keep them on the WABA these queries are scoped to.
-        apply_to_settings(connection)
+    waba_id, _, _ = await active_scope(session)
     return waba_id or None

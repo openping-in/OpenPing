@@ -12,7 +12,7 @@ from temporalio import activity
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
-from app.core.settings import settings
+from app.models.whatsapp import WhatsAppConnection
 from app.temporal.activities import send_session_message as session_module
 from app.temporal.activities import send_template_message as activity_module
 from app.temporal.activities.flow_waits import LastInboundInput
@@ -53,15 +53,17 @@ def check(label: str, ok: bool) -> None:
 
 
 async def main() -> int:
-    async def connected(session):
-        settings.meta_access_token = TOKEN  # what the saved connection holds when the step runs
+    async def connected(session, *, phone_number_id):
+        # What the saved connection holds when the step runs.
+        return WhatsAppConnection(access_token=TOKEN, waba_id="w", phone_number_id=phone_number_id,
+                                  app_secret="", webhook_verify_token="")
 
     response = MagicMock(json=lambda: {"messages": [{"id": "wamid.x"}]}, raise_for_status=lambda: None,
                          status_code=200, is_error=False, headers={"content-type": "application/json"})
     post = AsyncMock(return_value=response)
     queue = f"test-{uuid4()}"
-    with patch.object(activity_module, "reload_into_settings", connected), \
-            patch.object(session_module, "reload_into_settings", connected), \
+    with patch.object(activity_module, "resolve", connected), \
+            patch.object(session_module, "resolve", connected), \
             patch("httpx.AsyncClient.request", post):
         async with await WorkflowEnvironment.start_time_skipping() as env:
             async with Worker(env.client, task_queue=queue, workflows=[FlowWorkflow],

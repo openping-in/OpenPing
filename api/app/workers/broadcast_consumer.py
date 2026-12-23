@@ -12,6 +12,7 @@ from app.repositories.broadcasts import BroadcastRepository
 from app.core.queue import declare_send_queue
 from app.core.db import engine
 from app.core.settings import settings
+from app.core.whatsapp_connection import connected_numbers
 
 logger = logging.getLogger(__name__)
 
@@ -53,13 +54,10 @@ async def consume(
 
 
 async def _numbers_to_consume() -> set[str]:
-    """The connected number, plus any number an unfinished broadcast sends from: replies to it
+    """The connected numbers, plus any number an unfinished broadcast sends from: replies to it
     come back on that number, and their jobs must not wait on a queue nobody reads."""
     async with AsyncSession(engine) as session:
-        numbers = await BroadcastRepository(session).sending_numbers()
-    if settings.meta_phone_number_id:
-        numbers.add(settings.meta_phone_number_id)
-    return numbers
+        return await BroadcastRepository(session).sending_numbers() | await connected_numbers(session)
 
 
 async def run_forever() -> None:

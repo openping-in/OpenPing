@@ -12,9 +12,9 @@ from app.core import inbox_pending as pending
 from app.core import queue as send_queue
 from app.repositories.inbox import InboxRepository
 from app.services.inbox import active_scope, changed, settle_sent
+from app.core.whatsapp_connection import connected_numbers
 from app.models.templates import utcnow
 from app.core import whatsapp_client as whatsapp
-from app.core.whatsapp_connection import uses_environment
 
 logger = logging.getLogger(__name__)
 
@@ -24,9 +24,10 @@ async def nudge_replies():
     if not settings.inbox_replies_enabled:
         return
     async with AsyncSession(engine) as session:
-        _, number, _ = await active_scope(session)
-    if number and await pending.waiting(number):
-        await send_queue.publish_replies(number)
+        numbers = await connected_numbers(session)
+    for number in numbers:
+        if await pending.waiting(number):
+            await send_queue.publish_replies(number)
 
 
 async def download_due():
@@ -73,13 +74,14 @@ async def acknowledge_read(cid):
         async with AsyncSession(engine) as session:
             repo = InboxRepository(session)
             c = await repo.get_conversation(cid)
-            waba, number, connection = await active_scope(session)
-            if not c or (c.waba_id, c.phone_number_id) != (waba, number):
+            if not c:
+                return
+            waba, number, connection = await active_scope(session, phone_number_id=c.phone_number_id)
+            if (c.waba_id, c.phone_number_id) != (waba, number):
                 return
             key = await repo.latest_read_inbound(c.id, c.read_seq)
             if key and key.created_at > utcnow() - timedelta(days=30):
-                token = connection.access_token if connection and not uses_environment() else settings.meta_access_token
-                await whatsapp.mark_message_read(key.wamid, phone_number_id=c.phone_number_id, access_token=token)
+                await whatsapp.mark_message_read(key.wamid, phone_number_id=c.phone_number_id, access_token=connection.access_token)
     except Exception as error:
         logger.warning("Read acknowledgement for conversation %s failed (%s)", cid, type(error).__name__)
 

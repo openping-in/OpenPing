@@ -1,7 +1,7 @@
 export type InboxLiveState = "connecting" | "live" | "reconnecting" | "offline";
 
 export type TemplateChange = { type: "templates.changed"; template: string; status: string; field: string };
-export const TEMPLATES_CHANGED = "openping:templates-changed";
+export const TEMPLATES_CHANGED = "app:templates-changed";
 
 export function inboxSocketUrl(api: string, base: string, events?: "templates") {
   const url = new URL(`${api.replace(/\/$/, "")}/inbox/live${events ? `?events=${events}` : ""}`, base);

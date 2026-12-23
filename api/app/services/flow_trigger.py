@@ -2,6 +2,7 @@
 message is its answer; otherwise every live flow starts and its trigger node decides whether the
 rest of it runs."""
 
+from contextlib import nullcontext
 from datetime import datetime, timezone
 
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -11,7 +12,6 @@ from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from app.repositories.contacts import ContactRepository
 from app.services.contacts import ContactService
-from app.core.settings import settings
 from app.utils.flow_messages import payload_tag, reply_of
 from app.models.flows import FlowWait
 from app.repositories.flows import FlowRepository
@@ -19,11 +19,21 @@ from app.temporal.client import FLOW_TASK_QUEUE, get_client
 from app.temporal.workflows.flow_workflow import FlowWorkflow as FlowRun
 from app.temporal.workflows.flow_workflow import FlowWorkflowInput
 from app.models.templates import utcnow
-from app.core.whatsapp_connection import active_scope, uses_environment
+from app.core.whatsapp_connection import active_scope
+from app.plugins import hooks
+from app.utils.node_catalog import NODE_CATALOG
+
+
+# Not a message from the contact: nothing to start a flow with.
+_NOT_MESSAGES = {"reaction", "system", "unsupported", "errors"}
 
 
 def _text_and_source(message: dict) -> tuple[str, str] | None:
+    """What the trigger reads: (text, source). A message without text, like a voice note, is
+    ("", "other"), for triggers that take any message (CatalogNode.any_message)."""
     kind = message.get("type")
+    if kind in _NOT_MESSAGES:
+        return None
     text, source = None, None
     if kind == "text":
         text, source = (message.get("text") or {}).get("body"), "text"
@@ -37,7 +47,11 @@ def _text_and_source(message: dict) -> tuple[str, str] | None:
                 break
     elif kind in ("image", "video", "document"):
         text, source = (message.get(kind) or {}).get("caption"), "media_caption"
-    return (text, source) if text else None
+    return (text, source) if text else ("", "other")
+
+
+def _takes_any_message(flow) -> bool:
+    return any(spec.kind == "trigger" and spec.any_message for node in flow.graph["nodes"] if (spec := NODE_CATALOG.get(node["type"])))
 
 
 def _sent_at(message: dict) -> str | None:
@@ -73,20 +87,21 @@ async def _answer_wait(session: AsyncSession, client, phone_number_id: str, mess
     return False
 
 
-async def start_flows(session: AsyncSession, messages: list[dict]) -> None:
-    if not messages:
-        return
-    _, phone_number_id, connection = await active_scope(session)
-    access_token = connection.access_token if connection and not uses_environment() else settings.meta_access_token
-    # Only checked here: the send activity reads the token itself.
-    if not (access_token and phone_number_id):
-        return
-    flows = await FlowRepository(session).live()
-
-    client = await get_client()
-    for message in messages:
+async def start_flows(session: AsyncSession, messages: list[tuple[str, dict]]) -> None:
+    """`messages` are (receiving phone_number_id, message) pairs."""
+    client, live = None, {}
+    for number, message in messages:
         if not message.get("id") or not message.get("from"):
             continue
+        waba, phone_number_id, connection = await active_scope(session, phone_number_id=number)
+        # Only checked here: the send activity reads the token itself.
+        if not (connection and connection.access_token):
+            continue
+        if client is None:
+            client = await get_client()
+        if waba not in live:
+            with await hooks.waba_scope(session, waba) if hooks.waba_scope is not None else nullcontext():
+                live[waba] = await FlowRepository(session).live()
         # A run asked them something: this is their answer, even if it also matches a keyword.
         # Switching a flow off doesn't stop its runs that are already waiting.
         if await _answer_wait(session, client, phone_number_id, message):
@@ -96,8 +111,10 @@ async def start_flows(session: AsyncSession, messages: list[dict]) -> None:
             continue
         text, source = parsed
         # Stored by the inbox from the contact's WhatsApp profile, just before this runs.
-        contact = await ContactService(ContactRepository(session)).find_by_phone(str(message["from"]))
-        for flow in flows:
+        contact = await ContactService(ContactRepository(session)).find_by_phone(waba, str(message["from"]))
+        for flow in live[waba]:
+            if not text and not _takes_any_message(flow):
+                continue
             try:
                 await client.start_workflow(
                     FlowRun.run,

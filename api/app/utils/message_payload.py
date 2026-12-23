@@ -86,14 +86,14 @@ def unsupported_reason(stored: dict | None) -> str | None:
     if template_type not in SUPPORTED_TYPES:
         label = template_type.replace("_", " ").lower()
         return (
-            f"OpenPing cannot broadcast {label} templates yet — they need "
+            f"Broadcasts cannot send {label} templates yet — they need "
             "send-time parameters (cards, offers or catalog products) that "
             "the broadcast form does not collect."
         )
 
     if stored.get("unsupported"):
         return (
-            "This template uses components OpenPing cannot read. Edit it in "
+            "This template uses components this app cannot read. Edit it in "
             "WhatsApp Manager and press Sync."
         )
 

@@ -22,6 +22,8 @@ from app.services.inbox import inbound, provider_time
 from app.core.queue import get_channel
 from app.models.templates import utcnow
 from app.services import webhooks as service
+from app.core.whatsapp_connection import current, resolve
+from app.plugins import hooks
 
 logger = logging.getLogger(__name__)
 QUEUE = "webhook.ingress.v1"
@@ -41,7 +43,7 @@ async def publish(raw, *, receipt_id=None, received_at=None, waba=None, number=N
     envelope = {
         "id": receipt_id, "received_at": (received_at or utcnow()).isoformat(),
         "digest": hashlib.sha256(raw).hexdigest(), "body": base64.b64encode(raw).decode(),
-        "app_ref": "meta-primary", "waba": settings.meta_waba_id if waba is None else waba, "number": settings.meta_phone_number_id if number is None else number,
+        "app_ref": "meta-primary", "waba": current().waba_id if waba is None else waba, "number": current().phone_number_id if number is None else number,
     }
     await _send(envelope)
     return receipt_id
@@ -140,7 +142,7 @@ async def process_batch(envelopes):
         if hashlib.sha256(raw).hexdigest() != envelope["digest"]:
             raise ValueError("Raw webhook digest mismatch")
         work[envelope["id"]] = (envelope, raw, datetime.fromisoformat(envelope["received_at"]))
-    events = []
+    events, statuses = [], []
     async with AsyncSession(engine, expire_on_commit=False) as session:
         for receipt_id, (envelope, raw, received_at) in work.items():
             try:
@@ -148,6 +150,8 @@ async def process_batch(envelopes):
             except (ValueError, UnicodeDecodeError):
                 payload = None
             budget = [service._MAX_COMPONENT_FETCHES]
+            # Template fetches below use the credentials of the connection this webhook came in on.
+            await resolve(session, waba_id=envelope["waba"] or None, phone_number_id=envelope["number"] or None)
             for path, family, waba, number, value, item in elements(payload):
                 try:
                     # A savepoint per element: a bad one is undone alone.
@@ -166,7 +170,7 @@ async def process_batch(envelopes):
                             await consent(session, waba, item, received_at)
                             # Opt-out and opt-in words are handled by consent, never by a flow.
                             if service._reply_text(item) not in service._OPT_OUT_WORDS | service._OPT_IN_WORDS:
-                                flow_messages.append(item)
+                                flow_messages.append((number, item))
                         elif family == "statuses":
                             if stopped_marketing(item):
                                 await marketing_preference(session, waba, item.get("recipient_id"), True,
@@ -190,6 +194,8 @@ async def process_batch(envelopes):
                         else:
                             raise ValueError("Unsupported event family")
                     events += rows
+                    if family == "statuses":
+                        statuses.append((waba, number, item))
                 except (ValueError, TypeError, KeyError) as error:
                     logger.warning("Webhook %s element %s skipped: %s", receipt_id, path, str(error)[:200])
                 except Exception:
@@ -197,6 +203,8 @@ async def process_batch(envelopes):
                     if receipt_id not in retry:
                         retry.append(receipt_id)
         await clickhouse.insert("message_events", events)
+        if hooks.statuses_stored is not None:
+            await hooks.statuses_stored(session, statuses)
         await session.commit()
         try:
             # Best-effort, and safe on a retried batch: each run is keyed on the wamid.

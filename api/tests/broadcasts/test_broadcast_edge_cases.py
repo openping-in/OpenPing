@@ -162,7 +162,7 @@ async def run():
 
                 # Cover mixed outcomes across two chunks with all provider sends mocked.
                 async with AsyncSession(engine) as session:
-                    contacts = [Contact(name=f"Edge person {i}", phone={"country_code": "91", "number": f"7{int(RUN, 16) % 10**5:05d}{i:04d}"}, created_by=owner_id) for i in range(80)]
+                    contacts = [Contact(name=f"Edge person {i}", phone={"country_code": "91", "number": f"7{int(RUN, 16) % 10**5:05d}{i:04d}"}, created_by=owner_id, waba_id=settings.meta_waba_id or None) for i in range(80)]
                     session.add_all(contacts)
                     await session.commit()
                     for contact in contacts:

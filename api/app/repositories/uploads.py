@@ -6,6 +6,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.models.templates import utcnow
 from app.models.uploads import Upload
+from app.core.whatsapp_connection import active_waba_id
 
 # Expire DONE audiences after all broadcasts finish/cancel, or after `keep` seconds if unused;
 # paused/failed sends may resume.
@@ -28,6 +29,9 @@ class UploadRepository:
 
     async def get(self, upload_id: str) -> Upload | None:
         return await self.session.get(Upload, upload_id)
+
+    async def active_waba_id(self) -> str | None:
+        return await active_waba_id(self.session)
 
     async def list_uploads(self, offset: int, limit: int) -> list[Upload]:
         return list(

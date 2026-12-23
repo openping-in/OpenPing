@@ -7,6 +7,7 @@ from starlette.requests import ClientDisconnect
 from app.utils.contact_parser import check_headers
 from app.dependencies import current_user_id
 from app.workers import upload_importer as importer
+from app.plugins import hooks
 from app.utils import upload_reader as reader
 from app.services.uploads import UploadService
 
@@ -51,10 +52,12 @@ async def create_upload(request: Request, file_name: str, mapping: str | None, s
         columns = check_headers(headers, column_mapping)
     except ValueError as error:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
+    extra = await hooks.upload_job(request, headers) if hooks.upload_job is not None else {}
     upload = await service.create(file_name, current_user_id(request), columns)
 
     # Each batch carries how to read its rows, so the upload row needn't.
-    job = {"upload_id": upload.id, "headers": headers, "mapping": column_mapping}
+    job = {**extra, "upload_id": upload.id, "headers": headers, "mapping": column_mapping,
+           "waba": await service.active_waba_id()}
     total, number, batch = 0, 0, []
     try:
         async for row in rows:

@@ -105,7 +105,7 @@ def require_embedded_signup_on() -> None:
 
 async def embedded_signup_token(body: EmbeddedSignupRequest) -> tuple[str, dict]:
     """Finish Meta's side of Embedded Signup: (business token, phone record), or an HTTP error.
-    EE saves the result through its own per-organization connect."""
+    A plugin may save the result its own way."""
     _require_database_source()
     try:
         return await connections.exchange_embedded_signup_code(

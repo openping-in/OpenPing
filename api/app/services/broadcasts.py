@@ -16,7 +16,6 @@ from app.models.contacts import Contact, phone_digits
 from app.repositories.contacts import ContactRepository
 from app.services.contacts import ContactService
 from app.core.db import get_session
-from app.core.settings import settings
 from app.utils import allowance
 from app.utils.contact_parser import normalize_phone
 from app.utils.message_errors import ERROR_LABELS
@@ -38,7 +37,8 @@ from app.models.uploads import Upload
 from app.repositories.uploads import UploadRepository
 from app.services.uploads import UploadService
 from app.core import whatsapp_client as whatsapp
-from app.core.whatsapp_connection import configuration_error
+from app.core.whatsapp_connection import configuration_error, configured, current
+from app.plugins import hooks
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +69,7 @@ def _require_sending_configured() -> None:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"WhatsApp configuration is invalid: {error}",
         )
-    if not settings.meta_sending_configured:
+    if not configured(sending=True):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=(
@@ -158,7 +158,7 @@ async def upload_media(file: UploadFile) -> dict:
 async def daily_allowance() -> dict:
     """Meta's daily messaging limit for the connected number, and how much of
     it OpenPing used in the last 24 hours, for the New broadcast page."""
-    room = await allowance.check(settings.meta_phone_number_id, 0)
+    room = await allowance.check(current().phone_number_id, 0)
     return {
         "known": room.status != "unknown",
         "unlimited": room.status == "unlimited",
@@ -190,7 +190,7 @@ class BroadcastService:
     async def owned(self, broadcast_id: str, owner_id: str) -> Broadcast:
         """Fetch a user-owned broadcast; another user's broadcast returns 404."""
         broadcast = await self.repo.get(broadcast_id)
-        if broadcast is None or broadcast.owner_id != owner_id:
+        if broadcast is None or not hooks.owns(broadcast.owner_id, owner_id):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="Broadcast not found"
             )
@@ -357,9 +357,14 @@ class BroadcastService:
 
         selected: list[Contact] = []
         merged: dict[str, dict] = {}
+        extra: dict = {}
+        custom = await hooks.broadcast_audience(self, owner_id, body) if hooks.broadcast_audience is not None else None
         upload_ids = list(dict.fromkeys(body.upload_ids))
         single_id = body.upload_id or (upload_ids[0] if len(upload_ids) == 1 else None)
-        if single_id is not None:
+        if custom is not None:
+            upload, merged, extra = custom
+            columns = upload.columns
+        elif single_id is not None:
             # Locked until the broadcast is committed, so importer.cleanup can't
             # delete this upload's audience in between.
             upload = await self.uploads.get_for_update(single_id)
@@ -410,7 +415,7 @@ class BroadcastService:
 
         # Over the full daily limit: rejected unless the caller chose to skip whoever doesn't fit.
         # Over only today's remaining allowance: the sender waits or skips, as chosen.
-        phone_number_id = settings.meta_phone_number_id
+        phone_number_id = current().phone_number_id
         room = await allowance.check(phone_number_id, total - skipped)
         if room.status == "over" and body.on_limit != "skip":
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=room.message)
@@ -422,7 +427,7 @@ class BroadcastService:
         broadcast = Broadcast(
             owner_id=owner_id,
             waba_id=waba_id,
-            phone_number_id=settings.meta_phone_number_id or None,
+            phone_number_id=phone_number_id or None,
             name=body.name,
             template_id=template.id,
             template_name=template.name,
@@ -437,6 +442,7 @@ class BroadcastService:
             retry_held_back=body.retry_held_back and template.category == "MARKETING",
             total=total,
             request_key=key,
+            **extra,
         )
         self.repo.add(broadcast)
         try:
@@ -519,7 +525,7 @@ class BroadcastService:
 
         try:
             response = await self.messages.send_template_now(
-                settings.meta_phone_number_id,
+                current().phone_number_id,
                 to=to,
                 name=template.name,
                 language=template.language,
@@ -528,6 +534,8 @@ class BroadcastService:
             )
         except SenderBusy:
             raise HTTPException(429, "The sender is busy. Try the test again shortly.") from None
+        except whatsapp.NotSent as error:
+            raise HTTPException(status.HTTP_409_CONFLICT, error.message) from error
         except whatsapp.MetaApiError as error:
             label = ERROR_LABELS.get(error.code)
             raise HTTPException(

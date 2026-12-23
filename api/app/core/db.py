@@ -10,6 +10,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.models.contacts import PHONE_DIGITS_SQL
 from app.core.security import decrypt_secret, encrypt_secret, is_encrypted
 from app.core.settings import settings
+from app import plugins
 
 engine = create_async_engine(settings.database_url, echo=False)
 
@@ -98,17 +99,25 @@ _COLUMN_ADDITIONS = (
     """,
     "DROP INDEX IF EXISTS ix_contacts_owner_id",
     f"ALTER TABLE contacts ADD COLUMN IF NOT EXISTS phone_digits VARCHAR GENERATED ALWAYS AS ({PHONE_DIGITS_SQL}) STORED",
-    # Merge numbers stored more than once, from before the unique index, into
+    # Contacts belong to a WABA; NULL while none is connected (services/contacts.py follow_connection).
+    "ALTER TABLE contacts ADD COLUMN IF NOT EXISTS waba_id VARCHAR",
+    "CREATE INDEX IF NOT EXISTS ix_contacts_waba_id ON contacts (waba_id)",
+    # Merge numbers stored more than once in a WABA, from before the unique index, into
     # the oldest contact, which is kept exactly as it is.
     """
     WITH keep AS (
-        SELECT id, first_value(id) OVER (PARTITION BY phone_digits ORDER BY id) AS kept
+        SELECT id, first_value(id) OVER (PARTITION BY waba_id, phone_digits ORDER BY id) AS kept
         FROM contacts WHERE phone_digits <> ''
     )
     DELETE FROM contacts c USING keep WHERE c.id = keep.id AND keep.id <> keep.kept
     """,
-    # Partial: a contact with no digits at all isn't a number to dedupe.
-    "CREATE UNIQUE INDEX IF NOT EXISTS uq_contacts_phone_digits ON contacts (phone_digits) WHERE phone_digits <> ''",
+    # One contact per number in each WABA, the same number free in others. Partial: a contact
+    # with no digits at all isn't a number to dedupe.
+    "DROP INDEX IF EXISTS uq_contacts_phone_digits",
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_contacts_waba_phone_digits ON contacts (waba_id, phone_digits) "
+    "NULLS NOT DISTINCT WHERE phone_digits <> ''",
+    # Webhooks and sends pick their connection by number.
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_whatsapp_connections_phone_number_id ON whatsapp_connections (phone_number_id)",
     "CREATE INDEX IF NOT EXISTS ix_templates_meta_template_id ON templates (meta_template_id)",
     "ALTER TABLE broadcasts ADD COLUMN IF NOT EXISTS run_after TIMESTAMPTZ NOT NULL DEFAULT NOW()",
     "CREATE INDEX IF NOT EXISTS ix_broadcasts_status_run_after ON broadcasts (status, run_after)",
@@ -246,6 +255,7 @@ def load_models() -> None:
     from app.models import whatsapp as whatsapp_model  # noqa: F401
 
     from app.models import inbox as inbox_model  # noqa: F401
+    plugins.setup()  # and the plugins' tables and columns
 
 
 async def _encrypt_stored_credentials(conn) -> None:
@@ -271,7 +281,7 @@ async def init_db() -> None:
                                   "WHERE table_name = 'users' AND column_name = 'id'")) == "integer":
             raise RuntimeError("This database has integer IDs; IDs are UUIDs now. Recreate it (and ClickHouse's tables).")
         await conn.run_sync(SQLModel.metadata.create_all)
-        for statement in _COLUMN_ADDITIONS:
+        for statement in (*_COLUMN_ADDITIONS, *plugins.hooks.migrations):
             await conn.execute(text(statement))
         await _encrypt_stored_credentials(conn)
 

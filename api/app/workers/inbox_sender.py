@@ -27,7 +27,6 @@ from app.models.templates import utcnow
 from app.repositories.templates import TemplateRepository
 from app.services.templates import TemplateService, with_sample_media
 from app.core import whatsapp_client as whatsapp
-from app.core.whatsapp_connection import uses_environment
 
 logger = logging.getLogger(__name__)
 
@@ -40,8 +39,8 @@ async def validate(session, conversation, body):
     kind = body["type"]
     repo = InboxRepository(session)
     contacts = ContactService(ContactRepository(session))
-    waba, number, connection = await active_scope(session)
-    configured = bool(connection and connection.access_token) or settings.meta_sending_configured
+    waba, number, connection = await active_scope(session, phone_number_id=conversation.phone_number_id)
+    configured = bool(connection and connection.access_token)
     if conversation.waba_id != waba or conversation.phone_number_id != number or not configured:
         raise HTTPException(409, "The original sender connection is unavailable")
     if not conversation.phone:
@@ -331,8 +330,8 @@ async def prepare(session, key, conversation, client):
             await fail(session, key, "The number's daily limit for business-initiated messages is reached. Send it again later.")
             return None
     repo = InboxRepository(session)
-    _, _, connection = await active_scope(session)
-    token = connection.access_token if connection and not uses_environment() else settings.meta_access_token
+    _, _, connection = await active_scope(session, phone_number_id=key.phone_number_id)
+    token = connection.access_token if connection else ""
     payload = dict(content["dispatch"])
     if content.get("asset_id"):
         from app.utils.inbox_media import provider_upload

@@ -24,7 +24,7 @@ from app.repositories.inbox import InboxRepository
 from app.repositories.sessions import SessionRepository
 from app.repositories.users import UserRepository
 from app.models.templates import utcnow
-from app.core.whatsapp_connection import active_scope, get_connection, uses_environment
+from app.core.whatsapp_connection import active_scope, configured, get_connection, uses_environment
 
 
 async def inbox_session():
@@ -56,12 +56,12 @@ def provider_time(value, received_at):
     return when if datetime(2000, 1, 1, tzinfo=timezone.utc) <= when <= received_at else None
 
 
-async def contact_for(session, connection, phone, profile_name):
+async def contact_for(session, connection, waba, phone, profile_name):
     actor = connection.connected_by if connection else None
     if uses_environment():
         actor = settings.inbox_contact_actor_id
     contact = await ContactService(ContactRepository(session)).get_or_create_by_phone(
-        phone, profile_name or phone, actor)
+        waba, phone, profile_name or phone, actor)
     return contact.id if contact else None
 
 
@@ -75,13 +75,13 @@ async def conversation_for(session, waba, number, identity, profile_name="", *, 
     # The ID is derived from the identity, so it is the lookup.
     cid = stable("conversation", waba, number, kind, value)
     conversation = await repo.get_conversation(cid)
-    connection = await get_connection(session)
+    connection = await get_connection(session, phone_number_id=number)
     if conversation:
         if phone and conversation.contact_id is None:
             # First seen while linking was unavailable (e.g. no actor configured).
-            conversation.contact_id = await contact_for(session, connection, phone, profile_name)
+            conversation.contact_id = await contact_for(session, connection, waba, phone, profile_name)
         return conversation
-    contact_id = await contact_for(session, connection, phone, profile_name) if phone else None
+    contact_id = await contact_for(session, connection, waba, phone, profile_name) if phone else None
     conversation = Conversation(id=cid, waba_id=waba, phone_number_id=number, contact_id=contact_id,
                                 phone=phone, profile_name=profile_name[:256],
                                 connection_id=connection.id if connection else None)
@@ -241,7 +241,7 @@ async def queue_sent(session, number, phone, mid, kind, content):
     """Put a message sent outside the inbox (an automation step) in the contact's thread before it
     goes to Meta. Returns the callback data to send with it, so even its first status finds it; None
     if the thread can't show it. Calling it again for the same mid reuses the message."""
-    waba, active, _ = await active_scope(session)
+    waba, active, _ = await active_scope(session, phone_number_id=number)
     phone = phone.lstrip("+")
     if number != active or not re.fullmatch(r"[0-9]{7,15}", phone):
         return None
@@ -446,9 +446,9 @@ async def start_conversation(session, contact_id):
     contact = await ContactService(ContactRepository(session)).get(contact_id)
     if not contact or not contact.phone_digits:
         raise HTTPException(404, "Contact not found")
-    if not settings.meta_sending_configured:
-        raise HTTPException(409, "Connect WhatsApp first")
     waba, number, _ = await active_scope(session)
+    if not configured(sending=True):
+        raise HTTPException(409, "Connect WhatsApp first")
     c = await conversation_for(session, waba, number, contact.phone_digits, contact.name, phone=contact.phone_digits)
     await changed(session, c, "conversation")
     repo = InboxRepository(session)

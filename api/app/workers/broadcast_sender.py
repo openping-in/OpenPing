@@ -30,7 +30,7 @@ from app.services.templates import TemplateService, with_sample_media
 from app.core import audience
 from app.core import whatsapp_client as whatsapp
 from app.core import whatsapp_connection
-from app.core.whatsapp_connection import configuration_error, reload_into_settings
+from app.core.whatsapp_connection import configuration_error, configured, current
 
 logger = logging.getLogger(__name__)
 
@@ -351,6 +351,14 @@ async def _hand_back(broadcast: Broadcast, targets: list[_Target], ids: list[str
 _TERMINAL = ("COMPLETED", "FAILED", "CANCELLED")
 
 
+async def _use_connection(session: AsyncSession, broadcast: Broadcast) -> None:
+    """Graph calls after this use the connection of the broadcast's number, else of its WABA."""
+    if not await whatsapp_connection.resolve(
+        session, waba_id=broadcast.waba_id, phone_number_id=broadcast.phone_number_id
+    ):
+        await whatsapp_connection.resolve(session, waba_id=broadcast.waba_id)
+
+
 async def due_in(broadcast_id: str) -> float:
     """Seconds until the broadcast may start (its schedule); 0 if due."""
     async with AsyncSession(engine) as session:
@@ -369,7 +377,7 @@ async def prepare(broadcast_id: str) -> str | None:
         template = await TemplateService(TemplateRepository(session)).get(broadcast.template_id)
         if broadcast.upload_id is None:
             return "This broadcast is from before uploads and can't be resumed; create a new one."
-        await reload_into_settings(session)
+        await _use_connection(session, broadcast)
     if template is None:
         return "The template was deleted before the broadcast started"
     if template.status != "APPROVED":
@@ -379,18 +387,19 @@ async def prepare(broadcast_id: str) -> str | None:
         return "This campaign has no uploaded file for its template, so nothing was sent. Create a new campaign and upload the file."
     if config_error := configuration_error():
         return config_error
-    if not settings.meta_sending_configured:
+    if not configured(sending=True):
         return "WhatsApp sending is not configured. Reconnect, then press Resume."
-    if broadcast.waba_id != settings.meta_waba_id or (
+    connection = current()
+    if broadcast.waba_id != connection.waba_id or (
         template.waba_id is not None and template.waba_id != broadcast.waba_id
     ):
         return "The active WhatsApp Business Account changed. Reconnect the original account before resuming this broadcast."
     # Verify a snapshotted number still belongs to the WABA if it isn't the connected one.
-    phone_number_id = broadcast.phone_number_id or settings.meta_phone_number_id
-    if phone_number_id != settings.meta_phone_number_id:
+    phone_number_id = broadcast.phone_number_id or connection.phone_number_id
+    if phone_number_id != connection.phone_number_id:
         try:
             await whatsapp_connection.validate_credentials(
-                access_token=settings.meta_access_token, waba_id=broadcast.waba_id, phone_number_id=phone_number_id,
+                access_token=connection.access_token, waba_id=broadcast.waba_id, phone_number_id=phone_number_id,
             )
         except whatsapp.MetaApiError as error:
             return f"Cannot send from number {phone_number_id}: {error.message}"
@@ -420,8 +429,8 @@ async def check_allowance(broadcast_id: str) -> tuple[str, int | None]:
     has room; ("over", None) if the broadcast exceeds Meta's full daily limit."""
     async with AsyncSession(engine) as session:
         broadcast = await BroadcastRepository(session).get(broadcast_id)
-        await reload_into_settings(session)
-    number = broadcast.phone_number_id or settings.meta_phone_number_id
+        await _use_connection(session, broadcast)
+    number = broadcast.phone_number_id or current().phone_number_id
     remaining = len(broadcast.retry) + await audience.count_after(broadcast.upload_id, broadcast.taken_through)
     room = await allowance.check(number, remaining)
     # ponytail: checked per (re)start; broadcasts on other numbers of the WABA can overshoot it
@@ -446,7 +455,8 @@ async def send_chunk(broadcast_id: str, budget: int | None) -> tuple:
     from app.workers.inbox_sender import drain
     async with AsyncSession(engine) as session:
         broadcast = await BroadcastRepository(session).get(broadcast_id)
-    number = broadcast.phone_number_id or settings.meta_phone_number_id
+        await _use_connection(session, broadcast)
+    number = broadcast.phone_number_id or current().phone_number_id
     async with sender_turn(number) as held:
         if not held:
             return "busy", 0
@@ -458,7 +468,8 @@ async def send_chunk(broadcast_id: str, budget: int | None) -> tuple:
         # Retain loaded rows across per-step commits; expired attributes would trigger async lazy
         # loads and MissingGreenlet.
         async with AsyncSession(engine, expire_on_commit=False) as session:
-            await reload_into_settings(session)
+            # Inbox replies sent above may have switched this task's connection.
+            await _use_connection(session, broadcast)
             return await _send_chunk(session, broadcast_id, number, budget)
 
 

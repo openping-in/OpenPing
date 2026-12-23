@@ -17,6 +17,7 @@ import httpx
 from sqlalchemy import text as sql_text
 
 from app.core import token_scopes
+from tests import workspace
 from tests.auth import accounts
 
 ME = accounts.email("me", "tokens")
@@ -169,7 +170,10 @@ async def run() -> int:
         return 0
 
     failures: list[str] = []
-    await accounts.create(ME, OTHER)
+    from app.core.db import engine
+    ids = await accounts.create(ME, OTHER)
+    await workspace.own(engine, ids[0])
+    await workspace.join(engine, ids[1], ids[0])
     try:
         await checks(httpx.ASGITransport(app=main.app), failures.append)
         await upgrades(httpx.ASGITransport(app=main.app), failures.append)

@@ -1,23 +1,43 @@
-"""OpenPing's WhatsApp calls: the SDK bound to the stored connection settings."""
+"""OpenPing's WhatsApp calls: the SDK bound to the task's connection (whatsapp_connection.current)."""
 
 import httpx
 from whatsapp_sdk import TEMPLATE_FIELDS, WhatsApp, exchange_code
 from whatsapp_sdk import WhatsAppError as MetaApiError
 
 from app.core.settings import settings
+from app.plugins import hooks
 
-__all__ = ["TEMPLATE_FIELDS", "MetaApiError", "WhatsApp", "connect", "exchange_code"]
+__all__ = ["TEMPLATE_FIELDS", "MetaApiError", "NotSent", "WhatsApp", "connect", "exchange_code"]
+
+
+class NotSent(MetaApiError):
+    """Refused by hooks.before_send: the message never went to Meta."""
+
+
+class _Client(WhatsApp):
+    # Every send in the SDK ends in one of these two.
+    async def send_message(self, payload: dict, **options) -> dict:
+        if hooks.before_send is not None:
+            await hooks.before_send(payload.get("to") or payload.get("recipient") or "")
+        return await super().send_message(payload, **options)
+
+    async def send_template_message(self, *, to: str, **message) -> dict:
+        if hooks.before_send is not None:
+            await hooks.before_send(to)
+        return await super().send_template_message(to=to, **message)
 
 
 def connect(access_token: str | None = None, **options) -> WhatsApp:
     """The connected account. `access_token` is for validating credentials that are not saved
     yet (onboarding); `options` go to WhatsApp (client, timeout, app_secret)."""
-    if access_token is None and not settings.meta_configured:
+    from app.core.whatsapp_connection import configured, current  # it imports this module
+    if access_token is None and not configured():
         raise MetaApiError(503, {"error": {"message": "WhatsApp is not connected. Finish onboarding "
                                            "to add your WhatsApp credentials."}}, retryable=False)
-    return WhatsApp(access_token or settings.meta_access_token, waba_id=settings.meta_waba_id,
-                    phone_number_id=settings.meta_phone_number_id,
-                    graph_version=settings.meta_graph_version, **options)
+    connection = current()
+    return _Client(access_token or connection.access_token, waba_id=connection.waba_id,
+                   phone_number_id=connection.phone_number_id,
+                   graph_version=settings.meta_graph_version, **options)
 
 
 async def create_message_template(*, parameter_format: str | None = None,

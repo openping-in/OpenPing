@@ -6,6 +6,7 @@ from datetime import datetime
 from app.models.contacts import Contact, OptOut, phone_digits
 from app.repositories.contacts import ContactRepository
 from app.core.db import get_session
+from app.plugins import hooks
 
 
 class ContactService:
@@ -18,18 +19,21 @@ class ContactService:
         return await self.repo.get(contact_id)
 
     async def list_contacts(
-        self, q: str | None, sort: str, order: str, offset: int, limit: int
+        self, q: str | None, sort: str, order: str, offset: int, limit: int, params=()
     ) -> tuple[list[dict], int]:
-        rows, total = await self.repo.search(q, sort, order, offset, limit)
+        rows, total = await self.repo.search(q, sort, order, offset, limit, params)
         phones = {contact.id: phone_digits(contact.phone) for contact in rows}
+        # Consent is per WABA: each contact's own, or the active one for those added before any.
+        active = await self.repo.active_waba_id() if any(c.waba_id is None for c in rows) else None
         consent = {}
-        if rows:
-            consent = await self.repo.consent_flags(
-                await self.repo.active_waba_id(), list(phones.values())
+        for waba_id in {contact.waba_id for contact in rows}:
+            flags = await self.repo.consent_flags(
+                waba_id or active, [phones[c.id] for c in rows if c.waba_id == waba_id]
             )
+            consent.update({(waba_id, phone): flag for phone, flag in flags.items()})
         contacts = []
         for contact in rows:
-            opted_out, marketing_stopped = consent.get(phones[contact.id], (False, False))
+            opted_out, marketing_stopped = consent.get((contact.waba_id, phones[contact.id]), (False, False))
             # opted_out: STOP or manual, blocks every send. marketing_stopped: the person
             # stopped marketing in WhatsApp; only they can resume it.
             contacts.append(
@@ -43,7 +47,7 @@ class ContactService:
         phone = phone_digits(contact.phone)
         if not phone:
             return False
-        waba_id = await self.repo.active_waba_id()
+        waba_id = contact.waba_id or await self.repo.active_waba_id()
         await self.repo.lock_consent(waba_id, phone)
         if opted_out:
             await self.repo.suppress(waba_id, phone)
@@ -52,8 +56,8 @@ class ContactService:
         await self.repo.commit()
         return True
 
-    async def insert_new(self, rows: list[dict], created_by: str) -> list[str]:
-        ids = await self.repo.insert_new(rows, created_by)
+    async def insert_new(self, rows: list[dict], created_by: str, waba_id: str | None) -> list[str]:
+        ids = await self.repo.insert_new(rows, created_by, waba_id)
         await self.repo.commit()
         return ids
 
@@ -71,20 +75,28 @@ class ContactService:
     async def opted_out_contact_ids(self, waba_id: str | None, *, marketing: bool) -> list[str]:
         return await self.repo.opted_out_contact_ids(waba_id, marketing=marketing)
 
-    async def ids_by_phone_digits(self, digits: set[str]) -> dict[str, str]:
-        return await self.repo.ids_by_phone_digits(digits)
+    async def ids_by_phone_digits(self, waba_id: str | None, digits: set[str]) -> dict[str, str]:
+        return await self.repo.ids_by_phone_digits(waba_id, digits)
 
-    async def find_by_phone(self, digits: str) -> Contact | None:
-        return await self.repo.find_by_phone_digits(digits)
+    async def find_by_phone(self, waba_id: str | None, digits: str) -> Contact | None:
+        return await self.repo.find_by_phone_digits(waba_id, digits)
 
-    async def get_or_create_by_phone(self, phone: str, name: str, actor: str | None) -> Contact | None:
-        """The shared contact for these digits, created under actor if missing (None without one)."""
-        contact = await self.repo.find_by_phone_digits(phone)
+    async def get_or_create_by_phone(self, waba_id: str | None, phone: str, name: str, actor: str | None) -> Contact | None:
+        """The WABA's contact for these digits, created under actor if missing (None without one)."""
+        contact = await self.repo.find_by_phone_digits(waba_id, phone)
         if contact is None and actor:
-            # Generated phone_digits is the unique identity across ALL contacts.
-            await self.repo.insert_phone_if_absent(name, {"country_code": "", "number": phone}, actor)
-            contact = await self.repo.find_by_phone_digits(phone)
+            # Generated phone_digits is the unique identity within the WABA.
+            await self.repo.insert_phone_if_absent(waba_id, name, {"country_code": "", "number": phone}, actor)
+            contact = await self.repo.find_by_phone_digits(waba_id, phone)
         return contact
+
+    async def follow_connection(self) -> None:
+        """One install, one contact list: whichever WABA is connected (or none) has all of them.
+        Run whenever that changes. With tenants, a contact stays with the WABA it was added to."""
+        if hooks.tenant_scoped:
+            return
+        await self.repo.move_all(await self.repo.active_waba_id())
+        await self.repo.commit()
 
     async def is_suppressed(self, waba_id: str | None, phone: str) -> bool:
         return await self.repo.has_opt_out(waba_id, phone)
@@ -132,9 +144,10 @@ class ContactService:
         self.repo.add_opt_out(row)
 
     async def create(self, fields: dict, created_by: str) -> tuple[Contact, bool]:
-        created = await self.repo.insert_new([fields], created_by)
+        waba_id = await self.repo.active_waba_id()
+        created = await self.repo.insert_new([fields], created_by, waba_id)
         await self.repo.commit()
-        contact = await self.repo.get_by_phone_digits(phone_digits(fields["phone"]))
+        contact = await self.repo.get_by_phone_digits(waba_id, phone_digits(fields["phone"]))
         return contact, bool(created)
 
 

@@ -1,8 +1,9 @@
 [project]
-name = "api"
+# Not "openping", which on PyPI is the client SDK. The package it installs is still `app`.
+name = "openping-server"
 version = "0.1.0"
-description = "Add your description here"
-readme = "README.md"
+description = "OpenPing's API and workers, installable as a dependency. See app/plugins.py to extend it."
+license = "Apache-2.0"
 requires-python = ">=3.12"
 dependencies = [
     "aio-pika>=9.5",
@@ -25,3 +26,10 @@ dependencies = [
     "uvicorn>=0.49.0",
     "websockets>=15.0",
 ]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]

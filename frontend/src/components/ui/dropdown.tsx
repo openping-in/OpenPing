@@ -62,12 +62,16 @@ export function Dropdown<T extends string>({
   invalid,
   "aria-label": ariaLabel,
 }: Props<T>) {
+  const trigger = React.useRef<HTMLButtonElement>(null)
+  // A modal <dialog> sits in the top layer, above anything portalled to <body>: open the menu inside it.
+  const [container, setContainer] = React.useState<HTMLElement | null>(null)
   return (
-    <Select value={value} onValueChange={(next) => onChange(next as T)} disabled={disabled}>
-      <SelectTrigger id={id} look={look} size={size} aria-label={ariaLabel} aria-invalid={invalid || undefined} className={cn("w-full", className)}>
+    <Select value={value} onValueChange={(next) => onChange(next as T)} disabled={disabled}
+      onOpenChange={(open) => open && setContainer(trigger.current?.closest("dialog") ?? null)}>
+      <SelectTrigger ref={trigger} id={id} look={look} size={size} aria-label={ariaLabel} aria-invalid={invalid || undefined} className={cn("w-full", className)}>
         <SelectValue placeholder={placeholder} />
       </SelectTrigger>
-      <SelectContent align={align} className={menuClassName}>
+      <SelectContent align={align} className={menuClassName} container={container}>
         {options.length === 0 ? (
           <div className="px-3 py-2.5 text-[13px] text-[var(--op-muted)]">{empty}</div>
         ) : (

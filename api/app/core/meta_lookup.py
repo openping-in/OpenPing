@@ -4,14 +4,13 @@ connected to it with their products. Read live from the Graph API, never stored.
 from fastapi import HTTPException
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.core.settings import settings
 from app.core import whatsapp_client as whatsapp
-from app.core.whatsapp_connection import active_scope, uses_environment
+from app.core.whatsapp_connection import active_scope
 
 
 async def _scope(session: AsyncSession) -> tuple[str, str]:
     waba, _, connection = await active_scope(session)
-    token = connection.access_token if connection and not uses_environment() else settings.meta_access_token
+    token = connection.access_token if connection else ""
     if not (waba and token):
         raise HTTPException(409, "Connect WhatsApp first")
     return waba, token

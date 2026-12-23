@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { API } from "@/lib/api";
 import { formatError } from "@/lib/api-error";
 import { primaryBtn } from "@/components/op";
+import { ImportOptions, ImportReport } from "@/ext/contacts";
 import { Label } from "@/components/ui/label";
 import { Dropdown } from "@/components/ui/dropdown";
 
@@ -73,12 +74,16 @@ export function ImportContacts({ onDone, picked }: { onDone: (upload: { id: stri
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<React.ReactNode>("");
   const [result, setResult] = useState("");
+  const [options, setOptions] = useState<{ params: Record<string, string>; problem: string }>({ params: {}, problem: "" });
+  const [doneId, setDoneId] = useState<string | null>(null);
 
   function reset() {
     setHeaders([]);
     setMapping({});
     setResult("");
     setError("");
+    setDoneId(null);
+    setOptions({ params: {}, problem: "" });
   }
 
   // The Contacts panel can close mid-import and still refresh its list when it ends; leaving a
@@ -137,6 +142,7 @@ export function ImportContacts({ onDone, picked }: { onDone: (upload: { id: stri
       let { upload } = await sendFile("/contacts/uploads", file, {
         file_name: file.name.slice(0, 255),
         mapping: JSON.stringify(mapping),
+        ...options.params,
       });
       while (upload.status === "IMPORTING" && !cancelled.current) {
         setResult(
@@ -161,6 +167,7 @@ export function ImportContacts({ onDone, picked }: { onDone: (upload: { id: stri
       setResult(
         `${upload.file_name}: ${upload.rows_done} rows, ${upload.contacts} contacts imported.`,
       );
+      setDoneId(String(upload.id));
       onDone(upload);
     } catch (error) {
       setResult("");
@@ -220,17 +227,22 @@ export function ImportContacts({ onDone, picked }: { onDone: (upload: { id: stri
             </div>
           ))}
 
+          {file && <ImportOptions key={file.name + file.size} file={file} used={Object.values(mapping)}
+            onChange={(params, problem) => setOptions({ params, problem })} />}
+
           <div className="flex flex-wrap items-center gap-3">
-            <button type="button" className={`${primaryBtn} min-h-10 pl-[22px]`} onClick={onUpload} disabled={loading || missingRequired.length > 0}>
+            <button type="button" className={`${primaryBtn} min-h-10 pl-[22px]`} onClick={onUpload} disabled={loading || missingRequired.length > 0 || !!options.problem}>
               {loading ? "Uploading…" : "Upload contacts"}
             </button>
             {missingRequired.length > 0 && <p className="m-0 text-sm text-[var(--op-muted)]">Map required fields: {missingRequired.join(", ")}</p>}
+            {!missingRequired.length && options.problem && <p className="m-0 text-sm text-[var(--op-muted)]">{options.problem}</p>}
           </div>
         </div>
       )}
 
       {error && <p className="m-0 text-sm text-destructive">{error}</p>}
       {result && <p className="m-0 text-sm text-[var(--op-ok)]">{result}</p>}
+      {doneId && <ImportReport uploadId={doneId} />}
     </>
   );
 }

@@ -34,6 +34,7 @@ from app.core.settings import settings
 from app.models.templates import Template, utcnow
 from app.models.users import User
 from app.core import whatsapp_client as whatsapp
+from tests import workspace
 
 RUN = uuid4().hex[:8]
 PASSWORD = secrets.token_urlsafe(24)
@@ -649,8 +650,10 @@ async def broadcast_flow(client, stub, template_id, contact_ids, fail) -> None:
             {"id": changed_id},
         )
     await drain()
-    detail = (await client.get(f"/broadcasts/{changed_id}")).json()
-    if stub.calls or detail["broadcast"]["status"] != "FAILED":
+    # The row, not the API: a plugin with tenants hides a broadcast moved to somebody else's WABA.
+    async with engine.connect() as conn:
+        moved = (await conn.execute(sql_text("SELECT status FROM broadcasts WHERE id=:id"), {"id": changed_id})).scalar_one()
+    if stub.calls or moved != "FAILED":
         fail("A campaign was sent through a different WABA")
 
     # Compare-and-set progress must prevent racing fan-outs (a retried step overlapping a hung
@@ -1227,6 +1230,7 @@ async def seed() -> tuple[int, int, list[int]]:
                 name=name,
                 phone={"country_code": country, "number": number},
                 created_by=user_id,
+                waba_id=settings.meta_waba_id or None,  # where startup puts them once a WABA is connected
             )
             for name, country, number in CONTACTS
         ]
@@ -1247,7 +1251,8 @@ async def seed() -> tuple[int, int, list[int]]:
             await session.refresh(row)
 
         SEEDED[:] = [c.id for c in contacts]
-        return user_id, template.id, [c.id for c in contacts]
+    await workspace.own(engine, user_id, settings.meta_waba_id)
+    return user_id, template.id, SEEDED[:]
 
 
 async def drop_audiences(user_id: int) -> None:

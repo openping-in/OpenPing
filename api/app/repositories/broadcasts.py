@@ -7,6 +7,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.models.broadcasts import Broadcast
 from app.models.templates import utcnow
+from app.plugins import hooks
 
 # Compare-and-set writes on the broadcast row. Each matches only the state the sender expects, so a
 # pause, a cancel or another worker makes it a no-op instead of a double send.
@@ -65,7 +66,7 @@ class BroadcastRepository:
             select(Broadcast).where(Broadcast.owner_id == owner_id, Broadcast.request_key == key))).first()
 
     async def list_page(self, owner_id: str, offset: int, limit: int) -> tuple[list[Broadcast], int]:
-        query = select(Broadcast).where(Broadcast.owner_id == owner_id)
+        query = select(Broadcast).where(hooks.owns(Broadcast.owner_id, owner_id))
         total = (await self.session.exec(select(func.count()).select_from(query.subquery()))).one()
         rows = (await self.session.exec(query.order_by(Broadcast.created_at.desc(), Broadcast.id.desc()).offset(offset).limit(limit))).all()
         return list(rows), total

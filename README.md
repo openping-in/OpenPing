@@ -201,6 +201,7 @@ them at production data.
 | [`frontend/`](frontend/) | App routes, components, stores, and browser utilities |
 | [`docs/broadcast.md`](docs/broadcast.md) | Broadcast behavior and sending flow |
 | [`docs/inbox.md`](docs/inbox.md) | Inbox architecture, storage, and rollout details |
+| [`docs/plugins.md`](docs/plugins.md) | Extending OpenPing from a separate package |
 | [`docker-compose.yml`](docker-compose.yml) | Local services and persistent volumes |
 
 See the [frontend guide](frontend/README.md) for routing and static-build
