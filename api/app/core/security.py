@@ -56,7 +56,7 @@ def decrypt_secret(stored: str) -> str:
     try:
         return _fernet.decrypt(stored.removeprefix(_ENCRYPTED)).decode()
     except InvalidToken as error:
-        raise RuntimeError("Can't decrypt stored WhatsApp credentials: CREDENTIALS_ENCRYPTION_KEY "
+        raise RuntimeError("Can't decrypt stored credentials: CREDENTIALS_ENCRYPTION_KEY "
                            "isn't the key they were encrypted with. Add the earlier key to "
                            "CREDENTIALS_ENCRYPTION_OLD_KEYS. If it is lost, see \"Credentials key\" in README.md.") from error
 

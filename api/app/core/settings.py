@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     # with noeviction and appendonly (see docker-compose.yml).
     redis_url: str = "redis://localhost:6379/0"
     jwt_secret_key: str = _DEFAULT_JWT_SECRET
-    # Encrypts stored WhatsApp credentials. See "Credentials key" in README.md before changing it.
+    # Encrypts stored WhatsApp credentials and integration tokens. See "Credentials key" in README.md before changing it.
     credentials_encryption_key: str = _DEFAULT_CREDENTIALS_KEY
     # Earlier keys, comma-separated. Startup reads what they encrypted and saves it with the key above.
     credentials_encryption_old_keys: str = ""
@@ -90,6 +90,14 @@ class Settings(BaseSettings):
     # Webhooks the worker takes from RabbitMQ at once (its prefetch).
     webhook_batch_size: PositiveInt = 500
 
+    # The Integrations page and its API. Google connectors also need one Google OAuth client.
+    enable_integration_feature: bool = False
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    # Where Google returns people; it must reach this API on the host that holds the login cookie.
+    # Empty: /api on the frontend's origin.
+    google_redirect_uri: str = ""
+
     # Discord bot, run inside the API. Off while the token is empty.
     discord_token: str = ""
     # Comma-separated server IDs where slash commands register instantly. Empty registers
@@ -127,7 +135,7 @@ class Settings(BaseSettings):
         if self.app_env == "production" and len(self.credentials_encryption_key.strip()) < _CREDENTIALS_KEY_MIN_LENGTH:
             raise ValueError(
                 f"CREDENTIALS_ENCRYPTION_KEY is the default or shorter than {_CREDENTIALS_KEY_MIN_LENGTH} characters, "
-                "so stored WhatsApp credentials could be decrypted by guessing it. "
+                "so stored credentials could be decrypted by guessing it. "
                 "Generate one with: openssl rand -hex 32"
             )
         return self
@@ -161,6 +169,14 @@ class Settings(BaseSettings):
         if self.cookie_samesite is not None:
             return self.cookie_samesite
         return "none" if self.app_env == "production" else "lax"
+
+    @property
+    def google_configured(self) -> bool:
+        return bool(self.google_client_id.strip() and self.google_client_secret.strip())
+
+    @property
+    def resolved_google_redirect_uri(self) -> str:
+        return self.google_redirect_uri or f"{self.frontend_url.rstrip('/')}/api/integrations/google/callback"
 
     @property
     def meta_configured(self) -> bool:

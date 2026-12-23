@@ -113,8 +113,8 @@ acceptance; delivery and read confirmation arrive through webhooks.
 
 ## Credentials key
 
-`CREDENTIALS_ENCRYPTION_KEY` encrypts the WhatsApp access token and app secret
-in PostgreSQL. In production it must have at least 32 characters, or the API
+`CREDENTIALS_ENCRYPTION_KEY` encrypts the WhatsApp access token and app secret,
+and the tokens of connected integrations, in PostgreSQL. In production it must have at least 32 characters, or the API
 does not start. Development also starts with the public default key, which
 protects nothing, and logs a warning.
 
@@ -138,13 +138,35 @@ don't need to move it.
 
 **Lost key.** The stored credentials can't be recovered, and the API does not
 start until you remove them. Contacts, messages and campaigns stay. Set a new
-key, delete the stored connection, then start the services and connect the
-number again in onboarding:
+key, delete the stored connections, then start the services. Connect the number
+again in onboarding, and any Google accounts again in Integrations:
 
 ```bash
-docker compose exec db psql -U postgres -d openping -c "DELETE FROM whatsapp_connections"
+docker compose exec db psql -U postgres -d openping -c "DELETE FROM whatsapp_connections; DELETE FROM integration_connections"
 docker compose up -d --force-recreate api flow-worker
 ```
+
+## Connect Google Sheets
+
+The Integrations page is off by default. To turn it on, set
+`ENABLE_INTEGRATION_FEATURE=true` in `api/.env`. To connect Google accounts it
+also needs your own Google OAuth client:
+
+1. In [Google Cloud Console](https://console.cloud.google.com/), create a
+   project and enable the **Google Sheets API** and the **Google Drive API**.
+2. Set up the OAuth consent screen and add the scope
+   `https://www.googleapis.com/auth/drive.file`.
+3. Create an OAuth client of type **Web application**. Add this authorized
+   redirect URI, with your own `FRONTEND_URL`:
+   `http://localhost:3000/api/integrations/google/callback`
+4. Put its ID and secret in `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, then
+   recreate the API.
+
+While the consent screen is in **Testing**, only the test users you list can
+connect, and Google ends each connection after 7 days. Publish it for real use.
+
+You can connect as many accounts as you want, and the same one more than once.
+For now OpenPing only keeps the connection; it doesn't read any sheets yet.
 
 ## Connect Discord
 
@@ -179,6 +201,9 @@ The full development template is [api/.env.example](api/.env.example).
 | `BROADCAST_CONCURRENCY` | Cap in-flight sends; `0` selects automatically |
 | `INBOX_REPLIES_ENABLED` | Enable outbound inbox replies; defaults to `false` |
 | `INBOX_MEDIA_ENABLED` | Enable inbox media; defaults to `false` |
+| `ENABLE_INTEGRATION_FEATURE` | Show the Integrations page; defaults to `false`. See [Connect Google Sheets](#connect-google-sheets) |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | The Google OAuth client that accounts connect through |
+| `GOOGLE_REDIRECT_URI` | Only if the browser reaches the API on another origin than `FRONTEND_URL` + `/api` |
 | `DISCORD_TOKEN` | Turn on the Discord bot; empty keeps it off |
 
 Compose supplies container-network URLs for PostgreSQL, RabbitMQ, ClickHouse,
