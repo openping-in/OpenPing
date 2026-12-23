@@ -6,7 +6,7 @@
 <p align="center">
   <img src="docs/assets/openping-launch.gif" alt="OpenPing launch video" width="100%">
   <br>
-  <a href="https://github.com/Ruki111/OpenPing/blob/main/docs/assets/openping-launch.mp4">Watch the full video with sound</a>
+  <a href="https://github.com/openping-in/OpenPing/blob/main/docs/assets/openping-launch.mp4">Watch the full video with sound</a>
 </p>
 
 OpenPing is an open-source, self-hostable WhatsApp workspace for managing contacts, building message
