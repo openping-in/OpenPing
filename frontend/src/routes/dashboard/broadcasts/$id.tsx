@@ -6,6 +6,7 @@ import { API } from "@/lib/api";
 import { formatError } from "@/lib/api-error";
 import { Avatar, Pager, Skeleton, SkeletonRows, card, confirmAction } from "@/components/op";
 import { usePreviewWidth } from "@/lib/use-preview-width";
+import { BroadcastActions, BroadcastNote, broadcastRows, type Detail as RawDetail } from "@/ext/broadcasts";
 import { TemplatePreview } from "@/components/template-preview";
 import type { TemplateComponents } from "@/lib/template-preview";
 import {
@@ -57,6 +58,7 @@ function BroadcastPage() {
   const { id } = Route.useParams();
   const [broadcast, setBroadcast] = useState<Detail | null>(null);
   const [counts, setCounts] = useState<Counts>({});
+  const [raw, setRaw] = useState<RawDetail | null>(null);
   const [recipients, setRecipients] = useState<Recipient[]>([]);
   const [templateComponents, setTemplateComponents] = useState<TemplateComponents | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -100,6 +102,7 @@ function BroadcastPage() {
         if (!res.ok) throw new Error(formatError(data.detail, "Could not load broadcast"));
         setBroadcast(data.broadcast);
         setCounts(data.counts ?? {});
+        setRaw(data);
         setTemplateComponents(data.template_components ?? null);
         setRecipients(data.recipients ?? []);
         setRecipientsTotal(data.recipients_total ?? 0);
@@ -238,6 +241,7 @@ function BroadcastPage() {
                   <span>· {broadcast.category.toLowerCase()} · {broadcast.language}</span>
                   <span>· {new Date(broadcast.run_after).toLocaleString([], { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" })}</span>
                   {scheduled && <span className="rounded-md bg-[var(--op-warn-bg)] px-2 py-0.5 text-xs font-semibold text-[var(--op-warn)]">Scheduled</span>}
+                  {raw && <BroadcastNote detail={raw} />}
                 </>
               ) : loadError ? (
                 <span className="text-destructive">{loadError}</span>
@@ -260,6 +264,7 @@ function BroadcastPage() {
           {unknown > 0 && idle ? (
             <button type="button" className={`${pill} border-[var(--op-rust)] bg-transparent text-[var(--op-rust)]`} onClick={() => onRetry(true)} disabled={busy}>{`Re-send ${unknown} unknown`}</button>
           ) : null}
+          {raw && <BroadcastActions detail={raw} className={pill} />}
           {status === "QUEUED" || status === "SENDING" || status === "WAITING" || status === "PAUSED" ? (
             <button type="button" className={`${pill} border-[var(--op-bad-line)] bg-[var(--op-bad-bg)] text-[var(--op-bad)]`} onClick={onCancel} disabled={busy}>Cancel</button>
           ) : null}
@@ -431,8 +436,9 @@ function BroadcastPage() {
                 ["Started", new Date(broadcast.run_after).toLocaleString([], { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })],
                 ["Finished", broadcast.completed_at ? new Date(broadcast.completed_at).toLocaleString([], { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "—"],
                 ["At Meta's limit", broadcast.on_limit === "skip" ? "Skip the person" : "Wait and retry"],
-              ].map(([label, value]) => (
-                <div key={label as string} className="contents">
+                ...(raw ? broadcastRows(raw) : []),
+              ].map(([label, value], i) => (
+                <div key={i} className="contents">
                   <dt className="text-[var(--op-muted)]">{label}</dt>
                   <dd className="m-0 truncate text-right font-medium">{value}</dd>
                 </div>

@@ -4,9 +4,13 @@ import { Link, useNavigate, useRouteContext, useRouterState } from "@tanstack/re
 
 import { resetAnalytics } from "@/lib/analytics"
 import { API } from "@/lib/api"
-import { Logo } from "@/components/logo"
+import { BrandName, Logo } from "@/components/logo"
 import { Avatar } from "@/components/op"
 import { ThemeToggle } from "@/components/theme-toggle"
+import {
+  CONTACTS_LABEL, GENERAL as MORE_GENERAL, MENU as MORE_MENU, RailFooter, SHORTCUTS as MORE_SHORTCUTS, ShellGate, ShellTop, TopBarExtra,
+  type Hit, type NavItem, type Shortcut, useNavFilter, useRoleLabel, useSearchExtras,
+} from "@/ext/shell"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -25,31 +29,20 @@ const ICON = {
   campaigns: "M4 10.5v3A1.5 1.5 0 0 0 5.5 15H8l7 4V5L8 9H5.5A1.5 1.5 0 0 0 4 10.5zM18.5 9.5a3.5 3.5 0 0 1 0 5",
   templates: "M7.5 3.5h9a3 3 0 0 1 3 3v11a3 3 0 0 1-3 3h-9a3 3 0 0 1-3-3v-11a3 3 0 0 1 3-3zM8.5 8.5h7M8.5 12h7M8.5 15.5h4",
   settings: "M12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6zM12 3.5v2M12 18.5v2M3.5 12h2M18.5 12h2M6 6l1.4 1.4M16.6 16.6 18 18M6 18l1.4-1.4M16.6 7.4 18 6",
-  team: "M12 5.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5zM6 8a2 2 0 1 1 0 4 2 2 0 0 1 0-4zM18 8a2 2 0 1 1 0 4 2 2 0 0 1 0-4zM8 19c.5-2.8 2-4.3 4-4.3s3.5 1.5 4 4.3M2.5 18c.4-2 1.6-3.2 3.3-3.2M21.5 18c-.4-2-1.6-3.2-3.3-3.2",
-  numbers: "M12 3.5a8.5 8.5 0 0 1 7.4 12.7l1.1 4.3-4.4-1.1A8.5 8.5 0 1 1 12 3.5zM9 9.2c.3 2.6 2.4 5 5.3 5.6l1-1.4-1.9-1-1 .8a4 4 0 0 1-2-2l.8-1-1-1.9z",
-  billing: "M6 3.5h12v17l-2-1.3-2 1.3-2-1.3-2 1.3-2-1.3-2 1.3zM9 8h6M9 11.5h6M9 15h4",
-  lock: "M7 10.5V8a5 5 0 0 1 10 0v2.5M6.5 10.5h11a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 19v-7a1.5 1.5 0 0 1 1.5-1.5z",
-  next: "M12 3.5l1.8 5.2 5.2 1.8-5.2 1.8-1.8 5.2-1.8-5.2-5.2-1.8 5.2-1.8zM18.5 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z",
 }
 
-type Item = { id: keyof typeof ICON; label: string; to?: string }
-
-const MENU: Item[] = [
-  { id: "overview", label: "Overview", to: "/dashboard" },
-  { id: "inbox", label: "Inbox", to: "/dashboard/inbox" },
-  { id: "contacts", label: "Contacts", to: "/dashboard/contacts" },
-  { id: "automation", label: "Automation", to: "/dashboard/automation" },
-  { id: "campaigns", label: "Campaigns", to: "/dashboard/broadcasts" },
-  { id: "templates", label: "Templates", to: "/dashboard/templates" },
+const MENU: NavItem[] = [
+  { id: "overview", label: "Overview", to: "/dashboard", icon: ICON.overview },
+  ...MORE_MENU,
+  { id: "inbox", label: "Inbox", to: "/dashboard/inbox", icon: ICON.inbox },
+  { id: "contacts", label: CONTACTS_LABEL, to: "/dashboard/contacts", icon: ICON.contacts },
+  { id: "automation", label: "Automation", to: "/dashboard/automation", icon: ICON.automation },
+  { id: "campaigns", label: "Campaigns", to: "/dashboard/broadcasts", icon: ICON.campaigns },
+  { id: "templates", label: "Templates", to: "/dashboard/templates", icon: ICON.templates },
 ]
-const GENERAL: (Item & { to: string })[] = [
-  { id: "settings", label: "Settings", to: "/dashboard/settings" },
-]
-// Shown locked so self-hosters know these pages exist in the Enterprise Edition.
-const ENTERPRISE: Item[] = [
-  { id: "team", label: "Team" },
-  { id: "numbers", label: "WhatsApp accounts" },
-  { id: "billing", label: "Billing" },
+const GENERAL: NavItem[] = [
+  ...MORE_GENERAL,
+  { id: "settings", label: "Settings", to: "/dashboard/settings", icon: ICON.settings },
 ]
 
 function Icon({ d, active }: { d: string; active?: boolean }) {
@@ -63,6 +56,7 @@ function Icon({ d, active }: { d: string; active?: boolean }) {
 function Sidebar() {
   const [open, setOpen] = useState(false)
   const path = useRouterState({ select: (s) => s.location.pathname })
+  const shown = useNavFilter()
   const isActive = (to: string) => (to === "/dashboard" ? path === "/dashboard" || path === "/dashboard/" : path.startsWith(to))
 
   const row = "relative flex min-h-[42px] items-center gap-3 rounded-xl px-4 text-[15px] no-underline"
@@ -87,12 +81,12 @@ function Sidebar() {
       >
         <Link to="/dashboard" className="flex items-center gap-2.5 pb-[22px] pl-[9px] text-[var(--op-ink)] no-underline">
           <Logo />
-          {open && <span className="op-display text-xl font-bold tracking-[-0.035em]">OpenPing</span>}
+          {open && <BrandName className="op-display text-xl font-bold tracking-[-0.035em]" />}
         </Link>
 
         {label("Menu")}
-        {MENU.map((n) => {
-          const on = isActive(n.to!)
+        {MENU.filter((n) => shown(n.to)).map((n) => {
+          const on = isActive(n.to)
           return (
             <Link
               key={n.id}
@@ -102,14 +96,14 @@ function Sidebar() {
               className={`${row} ${on ? "font-semibold text-[var(--op-ink)]" : "font-medium text-[var(--op-muted)] hover:text-[var(--op-ink)]"}`}
             >
               <span className="absolute -left-3 top-[9px] h-6 w-1 rounded-r" style={{ background: on ? "#E2560F" : "transparent" }} />
-              <Icon d={ICON[n.id]} active={on} />
+              <Icon d={n.icon} active={on} />
               {open && <span className="flex-1">{n.label}</span>}
             </Link>
           )
         })}
 
         <div className="pt-[22px]">{label("General")}</div>
-        {GENERAL.map((n) => (
+        {GENERAL.filter((n) => shown(n.to)).map((n) => (
           <Link
             key={n.id}
             to={n.to}
@@ -118,57 +112,21 @@ function Sidebar() {
             className={`${row} ${isActive(n.to) ? "font-semibold text-[var(--op-ink)]" : "font-medium text-[var(--op-muted)] hover:text-[var(--op-ink)]"}`}
           >
             <span className="absolute -left-3 top-[9px] h-6 w-1 rounded-r" style={{ background: isActive(n.to) ? "#E2560F" : "transparent" }} />
-            <Icon d={ICON[n.id]} active={isActive(n.to)} />
+            <Icon d={n.icon} active={isActive(n.to)} />
             {open && <span className="flex-1">{n.label}</span>}
           </Link>
         ))}
-        <div className="pt-4">{label("Enterprise Edition only")}</div>
-        {ENTERPRISE.map((n) => (
-          <div
-            key={n.id}
-            aria-disabled="true"
-            aria-label={`${n.label}, available in the Enterprise Edition`}
-            title={`${n.label}: available in the Enterprise Edition`}
-            className={`${row} cursor-not-allowed font-medium text-[var(--op-muted)] opacity-55`}
-          >
-            <Icon d={ICON[n.id]} />
-            {open && (
-              <>
-                <span className="flex-1">{n.label}</span>
-                <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="flex-none"><path d={ICON.lock} /></svg>
-              </>
-            )}
-          </div>
-        ))}
-
-        <div className="min-h-5 flex-1" />
-        <Link
-          to="/roadmap"
-          aria-label={open ? undefined : "What's next on the roadmap"}
-          title={open ? undefined : "What's next"}
-          className={`op-ember flex flex-none no-underline ${open ? "flex-col gap-1.5 rounded-[20px] px-4 pt-[18px] pb-4 whitespace-normal" : "size-12 items-center justify-center self-center rounded-2xl"}`}
-        >
-          <span className={`flex items-center justify-center ${open ? "size-[30px] rounded-full bg-white/12" : ""}`}>
-            <svg aria-hidden="true" width={open ? 16 : 18} height={open ? 16 : 18} viewBox="0 0 24 24" fill="none" stroke="#FFB27A" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={ICON.next} /></svg>
-          </span>
-          {open && (
-            <>
-              <div className="op-display mt-1 text-lg leading-tight font-semibold tracking-[-0.02em]">What's next<br />for OpenPing</div>
-              <div className="text-xs leading-snug text-[#D6CCC6]">See what's shipped and what's coming.</div>
-              <span className="mt-2 flex min-h-[38px] items-center justify-center rounded-full bg-white/12 text-[13px] font-semibold">View roadmap</span>
-            </>
-          )}
-        </Link>
+        <RailFooter open={open} />
       </nav>
     </div>
   )
 }
 
 // Pages, settings and actions the top-bar search jumps to; `words` are extra terms that also match.
-const SHORTCUTS: { label: string; sub: string; words: string; to: string; hash?: string }[] = [
+const SHORTCUTS: Shortcut[] = [
   { label: "Overview", sub: "Page", words: "home dashboard stats", to: "/dashboard" },
   { label: "Inbox", sub: "Page", words: "conversations chats messages replies", to: "/dashboard/inbox" },
-  { label: "Contacts", sub: "Page", words: "crm people customers audience", to: "/dashboard/contacts" },
+  { label: CONTACTS_LABEL, sub: "Page", words: "crm contacts people customers audience", to: "/dashboard/contacts" },
   { label: "Automation", sub: "Page", words: "flows chatbot bot workflows", to: "/dashboard/automation" },
   { label: "Campaigns", sub: "Page", words: "broadcasts bulk send", to: "/dashboard/broadcasts" },
   { label: "Templates", sub: "Page", words: "message templates meta", to: "/dashboard/templates" },
@@ -181,9 +139,9 @@ const SHORTCUTS: { label: string; sub: string; words: string; to: string; hash?:
   { label: "WhatsApp connection", sub: "Settings", words: "number token meta waba connect", to: "/dashboard/settings", hash: "whatsapp" },
   { label: "New template", sub: "Templates", words: "create add", to: "/dashboard/templates/new" },
   { label: "New campaign", sub: "Campaigns", words: "create broadcast send bulk", to: "/dashboard/broadcasts/new" },
+  ...MORE_SHORTCUTS,
 ]
 
-type Hit = { id: string; group: string; label: string; sub?: string; go: () => void }
 type Named = { id: string; name: string }
 
 const matches = (text: string, q: string) => q.toLowerCase().split(/\s+/).every((w) => text.toLowerCase().includes(w))
@@ -191,6 +149,7 @@ const get = (path: string) => fetch(`${API}${path}`, { credentials: "include" })
 
 function GlobalSearch() {
   const navigate = useNavigate()
+  const more = useSearchExtras()
   const input = useRef<HTMLInputElement>(null)
   const [query, setQuery] = useState("")
   const [open, setOpen] = useState(false)
@@ -198,7 +157,7 @@ function GlobalSearch() {
   // Tracked by id, not position: records arriving later would shift a highlighted row.
   const [activeId, setActiveId] = useState("")
   // Templates, campaigns and flows have no server search; their lists load once per focus and filter here.
-  const lists = useRef<Promise<[{ templates?: Named[] } | null, { broadcasts?: (Named & { template_name: string })[] } | null, Named[] | null]> | null>(null)
+  const lists = useRef<Promise<[{ templates?: Named[] } | null, { broadcasts?: (Named & { template_name: string })[] } | null, Named[] | null, unknown]> | null>(null)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -211,6 +170,11 @@ function GlobalSearch() {
     return () => window.removeEventListener("keydown", onKey)
   }, [])
 
+  // Lists loaded for what someone could open before this changed.
+  useEffect(() => {
+    lists.current = null
+  }, [more])
+
   const q = query.trim()
   // Records are searched once typing pauses.
   useEffect(() => {
@@ -218,8 +182,15 @@ function GlobalSearch() {
     let live = true
     const timer = setTimeout(async () => {
       const enc = encodeURIComponent(q)
-      lists.current ??= Promise.all([allTemplates<Named>().then((templates) => ({ templates })).catch(() => null), get("/broadcasts?limit=200"), get("/flows")])
-      const [contacts, inbox, [templates, campaigns, flows]] = await Promise.all([get(`/contacts?limit=5&q=${enc}`), get(`/inbox/conversations?q=${enc}`), lists.current])
+      // Only sections this person can open are fetched.
+      const may = (to: string, path: string) => (more.shows(to) ? get(path) : null)
+      lists.current ??= Promise.all([
+        more.shows("/dashboard/templates") ? allTemplates<Named>().then((templates) => ({ templates })).catch(() => null) : null,
+        may("/dashboard/broadcasts", "/broadcasts?limit=200"), may("/dashboard/automation", "/flows"), more.load(),
+      ])
+      const [contacts, inbox, [templates, campaigns, flows, extra]] = await Promise.all([
+        may("/dashboard/contacts", `/contacts?limit=5&q=${enc}`), may("/dashboard/inbox", `/inbox/conversations?q=${enc}`), lists.current,
+      ])
       if (!live) return
       const top = <T,>(rows: T[] | undefined, keep: (r: T) => boolean = () => true) => (rows ?? []).filter(keep).slice(0, 5)
       setFound({ q, hits: [
@@ -241,25 +212,26 @@ function GlobalSearch() {
         ...top(flows ?? undefined, (f) => matches(f.name, q)).map((f) => ({
           id: `f:${f.id}`, group: "Automation", label: f.name, go: () => navigate({ to: "/dashboard/automation/$id", params: { id: f.id } }),
         })),
+        ...more.hits(extra, (text) => matches(text, q), navigate),
       ] })
     }, 300)
     return () => {
       live = false
       clearTimeout(timer)
     }
-  }, [q, navigate])
+  }, [q, navigate, more])
 
   // Results are kept with the query they answer, so stale ones never show for newer text.
   const pending = !!q && found.q !== q
   const records = pending ? [] : found.hits
   const hits: Hit[] = q
     ? [
-        ...SHORTCUTS.filter((s) => matches(`${s.label} ${s.sub} ${s.words}`, q)).slice(0, 6).map((s) => ({
+        ...SHORTCUTS.filter((s) => more.shows(s.to, s.hash) && matches(`${s.label} ${s.sub} ${s.words}`, q)).slice(0, 6).map((s) => ({
           id: `s:${s.label}`, group: "Pages & settings", label: s.label, sub: s.sub, go: () => navigate({ to: s.to, hash: s.hash }),
         })),
         ...records,
         // Always there, so Enter works before records arrive and the full filtered list stays one step away.
-        { id: "all", group: "More", label: `All contacts matching “${q}”`, go: () => navigate({ to: "/dashboard/contacts", search: { q } }) },
+        ...(more.shows("/dashboard/contacts") ? [{ id: "all", group: "More", label: `All contacts matching “${q}”`, go: () => navigate({ to: "/dashboard/contacts", search: { q } }) }] : []),
       ]
     : []
   const active = Math.max(0, hits.findIndex((h) => h.id === activeId))
@@ -356,7 +328,8 @@ function TopBar() {
   const navigate = useNavigate()
   const { user } = useRouteContext({ from: "/dashboard" })
   const name = `${user.first_name ?? ""} ${user.last_name ?? ""}`.trim() || user.email
-  const sub = user.org_name ?? ""
+  const role = useRoleLabel()
+  const sub = [role, user.org_name].filter(Boolean).join(" · ")
   const [unread, setUnread] = useState(false)
 
   // ponytail: checked once per page load; the Inbox itself has the live list.
@@ -381,6 +354,7 @@ function TopBar() {
       <Link to="/dashboard" className="md:hidden" aria-label="Overview"><Logo size={30} /></Link>
       <GlobalSearch />
       <div className="flex items-center gap-2.5">
+        <TopBarExtra />
         <ThemeToggle />
         <Link
           to="/dashboard/inbox"
@@ -405,6 +379,7 @@ function TopBar() {
               <span className="flex min-w-0 flex-col leading-tight">
                 <span className="truncate text-[14px] font-semibold text-[var(--op-ink)]">{name}</span>
                 <span className="truncate text-[12px] text-[var(--op-muted)]">{user.email}</span>
+                {role && <span className="mt-1 w-fit rounded-full bg-[var(--op-peach)] px-2 py-0.5 text-[11px] font-semibold text-[#C2410C]">{role}</span>}
               </span>
             </DropdownMenuLabel>
             <DropdownMenuSeparator className="mx-1 my-1 bg-[var(--op-line-2)]" />
@@ -430,13 +405,14 @@ function TopBar() {
 // Mobile: the sidebar is hidden, so the menu becomes a scrollable strip under the top bar.
 function MobileNav() {
   const path = useRouterState({ select: (s) => s.location.pathname })
+  const shown = useNavFilter()
   return (
     <nav aria-label="Primary" className="flex gap-1 overflow-x-auto rounded-[20px] bg-[var(--op-panel)] p-1.5 md:hidden">
-      {[...MENU, ...GENERAL].map((n) => {
-        const on = n.to === "/dashboard" ? path === "/dashboard" || path === "/dashboard/" : path.startsWith(n.to!)
+      {[...MENU, ...GENERAL].filter((n) => shown(n.to)).map((n) => {
+        const on = n.to === "/dashboard" ? path === "/dashboard" || path === "/dashboard/" : path.startsWith(n.to)
         return (
           <Link key={n.id} to={n.to} className={`flex flex-none items-center gap-2 rounded-xl px-3 py-2 text-sm no-underline ${on ? "bg-[var(--op-card)] font-semibold text-[var(--op-ink)]" : "text-[var(--op-muted)]"}`}>
-            <Icon d={ICON[n.id]} active={on} />
+            <Icon d={n.icon} active={on} />
             {n.label}
           </Link>
         )
@@ -446,14 +422,18 @@ function MobileNav() {
 }
 
 export function DashboardShell({ children }: { children: React.ReactNode }) {
+  const { user } = useRouteContext({ from: "/dashboard" })
   return (
-    <div className="op-app flex min-h-dvh gap-3 bg-[var(--op-bg)] p-3 text-sm text-[var(--op-ink)]">
-      <Sidebar />
-      <div className="flex min-w-0 flex-1 flex-col gap-3">
-        <TopBar />
-        <MobileNav />
-        {children}
+    <ShellGate user={user} page={children}>
+      <div className="op-app flex min-h-dvh gap-3 bg-[var(--op-bg)] p-3 text-sm text-[var(--op-ink)]">
+        <Sidebar />
+        <div className="flex min-w-0 flex-1 flex-col gap-3">
+          <ShellTop user={user} />
+          <TopBar />
+          <MobileNav />
+          {children}
+        </div>
       </div>
-    </div>
+    </ShellGate>
   )
 }

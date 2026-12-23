@@ -3,6 +3,8 @@ from typing import Annotated, Literal
 from pydantic import PositiveInt, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from app.plugins import env_keys
+
 _DEFAULT_JWT_SECRET = "change-me"
 _DEFAULT_CREDENTIALS_KEY = "change-me-too"
 _CREDENTIALS_KEY_MIN_LENGTH = 32
@@ -113,7 +115,7 @@ class Settings(BaseSettings):
     @classmethod
     def drop_retired_keys(cls, data):
         """An upgraded install's .env may still set these; any other unknown key still stops startup."""
-        return {k: v for k, v in data.items() if k.lower() not in _RETIRED} if isinstance(data, dict) else data
+        return {k: v for k, v in data.items() if k.lower() not in _RETIRED | env_keys()} if isinstance(data, dict) else data
 
     @model_validator(mode="after")
     def validate_production_secrets(self) -> "Settings":

@@ -36,6 +36,10 @@ class UploadService:
     async def get(self, upload_id: str) -> Upload | None:
         return await self.repo.get(upload_id)
 
+    async def active_waba_id(self) -> str | None:
+        """The WABA the upload's contacts join."""
+        return await self.repo.active_waba_id()
+
 
 def get_upload_service(session: AsyncSession = Depends(get_session)) -> UploadService:
     return UploadService(UploadRepository(session))

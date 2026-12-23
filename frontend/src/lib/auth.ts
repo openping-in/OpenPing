@@ -2,6 +2,7 @@ import { redirect } from "@tanstack/react-router"
 
 import { identifyUser } from "@/lib/analytics"
 import { API } from "@/lib/api"
+import type { UserExtra } from "@/ext/app"
 
 export type MeUser = {
   id: string
@@ -15,7 +16,7 @@ export type MeUser = {
   phone?: { country_code: string; number: string }
   password_changed_at?: string | null
   created_at?: string
-}
+} & UserExtra
 
 // Resolve the HTTP-only session through the API; failures count as signed out.
 export async function fetchMe(): Promise<MeUser | null> {

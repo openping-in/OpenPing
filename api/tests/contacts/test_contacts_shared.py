@@ -1,5 +1,5 @@
-"""Check shared phone uniqueness, duplicate merging, and preservation on reimport. Requires
-DATABASE_URL naming openping_tests; also imported by test_uploads.py."""
+"""Check phone uniqueness per WABA, duplicate merging, contacts following the connection, and
+preservation on reimport. Requires DATABASE_URL naming openping_tests; also imported by test_uploads.py."""
 
 import asyncio
 
@@ -12,6 +12,10 @@ from app.core.security import hash_password
 from app.utils.contact_parser import normalize_phone
 from app.core.settings import settings
 from app.models.users import User
+from app.plugins import hooks
+from app.repositories.contacts import ContactRepository
+from app.services.contacts import ContactService
+from tests import workspace
 from tests.broadcasts.test_broadcasts_api import PASSWORD, USER, cleanup, seed, skip_rabbitmq
 
 ADA = "919876543210"  # seeded by test_broadcasts_api.seed()
@@ -64,7 +68,7 @@ async def run() -> int:
     try:
         # 1. Numbers stored twice before the unique index are merged on
         # startup, into the oldest contact.
-        await sql("DROP INDEX uq_contacts_phone_digits")
+        await sql("DROP INDEX uq_contacts_waba_phone_digits")
         twin = (await sql(
             "INSERT INTO contacts (name, phone, created_by) VALUES "
             "('Ada Twin', '{\"country_code\": \"+91\", \"number\": \"98765-43210\"}', :o) RETURNING id",
@@ -77,10 +81,39 @@ async def run() -> int:
         check("the newer twin is gone", (await sql("SELECT count(*) FROM contacts WHERE id = :t", t=twin)).scalar_one() == 0)
         check("startup twice changes nothing", await init_db() is None)
 
+        # 2. Another WABA keeps its own contact for the number, and a restart merges neither.
+        waba_a, waba_b = f"waba-a-{USER['email']}", f"waba-b-{USER['email']}"
+        elsewhere = str((await sql(
+            "INSERT INTO contacts (name, phone, created_by, waba_id) VALUES "
+            "('Ada Elsewhere', '{\"country_code\": \"91\", \"number\": \"9876543210\"}', :o, :w) RETURNING id",
+            o=owner_id, w=waba_b,
+        )).scalar_one())
+        await init_db()
+        rows = set((await sql("SELECT id::text FROM contacts WHERE phone_digits = :p", p=ADA)).scalars().all())
+        check("the same number in another WABA is its own contact, kept on restart", rows == {ada_id, elsewhere}, rows)
+
+        # 3. The list follows the connection: into a new WABA, through a disconnect, but never onto
+        # a number the WABA already has.
+        async def follow(waba: str) -> str | None:
+            settings.meta_waba_id = waba
+            async with AsyncSession(engine) as session:
+                await ContactService(ContactRepository(session)).follow_connection()
+            return (await sql("SELECT waba_id FROM contacts WHERE id = :i", i=ada_id)).scalar_one()
+
+        if not hooks.tenant_scoped:
+            check("a number the WABA already has stays where it was", await follow(waba_b) is None)
+            await sql("DELETE FROM contacts WHERE id = :i", i=elsewhere)
+            check("contacts join the connected WABA", await follow(waba_a) == waba_a)
+            check("contacts move on to the next one", await follow(waba_b) == waba_b)
+            check("contacts stay after a disconnect", await follow("") is None)
+        settings.meta_waba_id = waba_a
+        await sql("UPDATE contacts SET waba_id = :w WHERE id = :i", w=waba_a, i=ada_id)
+        await workspace.own(engine, owner_id, waba_a)
+
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://tests") as client:
             assert (await client.post("/auth/login", json={"email": USER["email"], "password": PASSWORD})).status_code == 200
 
-            # 2. Adding a number that exists returns the stored contact as is.
+            # 4. Adding a number that exists returns the stored contact as is.
             response = await client.post("/contacts", json={
                 "name": "Someone Else", "phone": {"country_code": "", "number": "098765 43210"},
             })
@@ -92,12 +125,16 @@ async def run() -> int:
             response = await client.post("/contacts", json={"name": "Bad", "phone": {"country_code": "", "number": "123"}})
             check("an unusable number is refused with 400", response.status_code == 400, response.text)
 
-            check("the database refuses a number twice", await _refused(sql, owner_id))
+            check("the database refuses a number twice in a WABA", await _refused(sql, owner_id, waba_a))
 
-        # 3. Another user sees the same contacts.
+        # 5. Another user sees the same contacts.
         async with AsyncSession(engine) as session:
-            session.add(User(**{**USER, "email": other_email}, password=hash_password(PASSWORD)))
+            other = User(**{**USER, "email": other_email}, password=hash_password(PASSWORD))
+            session.add(other)
+            await session.flush()
+            other_id = other.id
             await session.commit()
+        await workspace.join(engine, other_id, owner_id)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://tests") as other:
             response = await other.post("/auth/login", json={"email": other_email, "password": PASSWORD})
             assert response.status_code == 200, response.text
@@ -111,10 +148,10 @@ async def run() -> int:
     return len(failures)
 
 
-async def _refused(sql, owner_id: int) -> bool:
+async def _refused(sql, owner_id: int, waba_id: str) -> bool:
     try:
-        await sql("INSERT INTO contacts (name, phone, created_by) VALUES "
-                  "('Dup', '{\"country_code\": \"91\", \"number\": \"9876543210\"}', :o)", o=owner_id)
+        await sql("INSERT INTO contacts (name, phone, created_by, waba_id) VALUES "
+                  "('Dup', '{\"country_code\": \"91\", \"number\": \"9876543210\"}', :o, :w)", o=owner_id, w=waba_id)
     except Exception:
         return True
     return False

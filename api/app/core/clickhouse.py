@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import httpx
 
 from app.core.settings import settings
+from app.plugins import hooks
 
 logger = logging.getLogger(__name__)
 
@@ -86,8 +87,10 @@ async def execute(
     else:
         params["query"] = sql
         body = content
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        response = await client.post(settings.clickhouse_url, params=params, content=body)
+    # Credentials go in a header, not the URL: httpx logs every request URL at INFO.
+    url = httpx.URL(settings.clickhouse_url)
+    async with httpx.AsyncClient(timeout=timeout, auth=(url.username, url.password) if url.username else None) as client:
+        response = await client.post(url.copy_with(userinfo=b""), params=params, content=body)
     if response.status_code != 200:
         raise RuntimeError(f"ClickHouse {response.status_code}: {response.text.strip()[:500]}")
     return response.text
@@ -120,7 +123,7 @@ async def init_clickhouse() -> bool:
             await execute("RENAME TABLE message_events TO message_events_v1")
         for table in _RETIRED:
             await execute(f"DROP TABLE IF EXISTS {table}")
-        for statement in (*_SCHEMA, *_INBOX_SCHEMA):
+        for statement in (*_SCHEMA, *_INBOX_SCHEMA, *hooks.clickhouse_schema):
             await execute(statement)
     except (httpx.HTTPError, RuntimeError) as error:
         logger.warning("ClickHouse schema not created: %s", error)

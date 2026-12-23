@@ -5,6 +5,7 @@ from sqlmodel import delete, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.models.flows import FlowMedia, FlowWait, FlowWorkflow
+from app.plugins import hooks
 
 
 class FlowRepository:
@@ -18,7 +19,7 @@ class FlowRepository:
 
     async def list_owned(self, owner_id: str) -> list[FlowWorkflow]:
         return list((await self.session.exec(
-            select(FlowWorkflow).where(FlowWorkflow.owner_id == owner_id).order_by(FlowWorkflow.created_at.desc(), FlowWorkflow.id.desc()))).all())
+            select(FlowWorkflow).where(hooks.owns(FlowWorkflow.owner_id, owner_id)).order_by(FlowWorkflow.created_at.desc(), FlowWorkflow.id.desc()))).all())
 
     async def live(self) -> list[FlowWorkflow]:
         return list((await self.session.exec(select(FlowWorkflow).where(FlowWorkflow.status == "live"))).all())
@@ -41,7 +42,7 @@ class FlowRepository:
         return await self.session.get(FlowMedia, media_id)
 
     async def media_library(self, owner_id: str, kind: str, limit: int) -> list[FlowMedia]:
-        return list((await self.session.exec(select(FlowMedia).where(FlowMedia.owner_id == owner_id, FlowMedia.kind == kind)
+        return list((await self.session.exec(select(FlowMedia).where(hooks.owns(FlowMedia.owner_id, owner_id), FlowMedia.kind == kind)
                                              .order_by(FlowMedia.created_at.desc(), FlowMedia.id.desc()).limit(limit))).all())
 
     async def media_by_ids(self, ids: set[str]) -> dict[str, FlowMedia]:

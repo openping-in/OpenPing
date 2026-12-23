@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.openapi.utils import get_openapi
 from fastapi.middleware.cors import CORSMiddleware
 
+from app import plugins
 from app.core import clickhouse, token_scopes
 from app.routers.auth import router as auth_router
 from app.workers import broadcast_consumer
@@ -20,6 +21,8 @@ from app.core.db import engine
 from sqlmodel.ext.asyncio.session import AsyncSession
 from app.core.whatsapp_connection import load_into_settings as load_whatsapp_connection
 from app.core.settings import settings
+from app.repositories.contacts import ContactRepository
+from app.services.contacts import ContactService
 from app.middlewares.auth import AuthenticationMiddleware
 from app.middlewares.access_logging import RedactQuerySecrets
 from app.middlewares.upload_guard import UploadGuard
@@ -47,6 +50,7 @@ async def lifespan(app: FastAPI):
     await clickhouse.init_clickhouse()
     async with AsyncSession(engine) as session:
         await load_whatsapp_connection(session, validate_environment=True)
+        await ContactService(ContactRepository(session)).follow_connection()
     worker = asyncio.create_task(broadcast_consumer.run_forever())
     inbox = asyncio.create_task(inbox_worker.run_forever())
     webhooks = asyncio.create_task(webhook_worker.run_forever())
@@ -63,6 +67,7 @@ async def lifespan(app: FastAPI):
 
 # SDK method names come from route function names, so those must be unique across routers.
 # Bump the version on breaking API changes; SDKs record the version they were generated from.
+plugins.setup()
 app = FastAPI(
     title="OpenPing API", version="2.0.0", lifespan=lifespan, generate_unique_id_function=lambda route: route.name
 )
@@ -110,7 +115,8 @@ async def analytics_health():
 def sdk_openapi() -> dict:
     """The spec the SDKs are generated from: only routes a personal access token can call."""
     if app.openapi_schema is None:
-        schema = get_openapi(title=app.title, version=app.version, routes=app.routes)
+        # Reversed so the route that serves a path (the first match) is the one the spec keeps.
+        schema = get_openapi(title=app.title, version=app.version, routes=app.routes[::-1])
         for path, operations in list(schema["paths"].items()):
             for method in list(operations):
                 if token_scopes.needed(method.upper(), path) is None:
@@ -124,6 +130,7 @@ def sdk_openapi() -> dict:
 
 
 app.openapi = sdk_openapi
+plugins.setup_app(app)
 
 
 if __name__ == "__main__":

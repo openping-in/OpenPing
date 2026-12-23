@@ -1,3 +1,5 @@
+import { Link } from "@tanstack/react-router"
+
 // Own module so the public pages don't pull in the dashboard shell just for the mark.
 export function Logo({ size = 34 }: { size?: number }) {
   return (
@@ -7,4 +9,13 @@ export function Logo({ size = 34 }: { size?: number }) {
       <circle cx="84" cy="13" r="7.5" fill="#FF7638" />
     </svg>
   )
+}
+
+// The name beside the mark, and what both link to on the sign-in pages.
+export function BrandName({ className }: { className?: string }) {
+  return <span className={className}>OpenPing</span>
+}
+
+export function BrandLink({ className, children }: { className?: string; children: React.ReactNode }) {
+  return <Link to="/" className={className}>{children}</Link>
 }

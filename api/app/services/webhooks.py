@@ -11,7 +11,7 @@ from app.core import clickhouse  # noqa: F401  (tests patch service.clickhouse)
 from app.models.analytics import RANKS, WEBHOOK_EVENTS
 from app.repositories.broadcasts import BroadcastRepository
 from app.services.broadcasts import broadcast_service_for
-from app.core.settings import settings
+from app.core.whatsapp_connection import configured, current
 from app.utils.template_payload import from_meta_components, merge_media_handles
 from app.models.templates import Template, utcnow  # noqa: F401  (tests build Template rows from here)
 from app.repositories.templates import TemplateRepository
@@ -80,7 +80,7 @@ def _status_from_event(event) -> str | None:
 
 
 async def _fetch_template(meta_template_id: str) -> dict | None:
-    if not settings.meta_configured:
+    if not configured():
         return None
     try:
         return await whatsapp.get_message_template(
@@ -167,7 +167,7 @@ async def _own_broadcasts(session: AsyncSession, rows: list[dict]) -> list[dict]
     for row in rows:
         waba = row.pop("_waba")
         owner = owners.get(row["broadcast_id"])
-        if row["broadcast_id"] and (not owner or owner[0] != (waba or settings.meta_waba_id)
+        if row["broadcast_id"] and (not owner or owner[0] != (waba or current().waba_id)
                                     or (owner[1] and owner[1] != row["phone_number_id"])):
             row = {**row, "broadcast_id": "", "contact_id": ""}
         checked.append(row)

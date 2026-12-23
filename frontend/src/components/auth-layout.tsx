@@ -1,6 +1,4 @@
-import { Link } from "@tanstack/react-router"
-
-import { Logo } from "@/components/logo"
+import { BrandLink, BrandName, Logo } from "@/components/logo"
 import { ThemeToggle } from "@/components/theme-toggle"
 
 // Shared frame for sign-in, sign-up and onboarding.
@@ -21,10 +19,10 @@ export function AuthLayout({
     <div className="op-app flex min-h-dvh gap-3 bg-[var(--op-bg)] p-3 text-sm text-[var(--op-ink)]">
       <main className="flex flex-1 flex-col rounded-3xl bg-[var(--op-panel)] px-6 py-6 sm:px-10">
 <div className="flex items-center justify-between gap-3">
-        <Link to="/" className="flex items-center gap-2.5 self-start text-[var(--op-ink)] no-underline">
+        <BrandLink className="flex items-center gap-2.5 self-start text-[var(--op-ink)] no-underline">
           <Logo size={30} />
-          <span className="op-display text-lg font-bold tracking-[-0.035em]">OpenPing</span>
-        </Link>
+          <BrandName className="op-display text-lg font-bold tracking-[-0.035em]" />
+        </BrandLink>
           <ThemeToggle />
         </div>
         <div className={`m-auto w-full py-10 ${wide ? "max-w-xl" : "max-w-sm"}`}>

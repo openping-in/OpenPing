@@ -6,7 +6,7 @@
 <p align="center">
   <img src="docs/assets/openping-launch.gif" alt="OpenPing launch video" width="100%">
   <br>
-  <a href="https://github.com/Ruki111/OpenPing/blob/main/docs/assets/openping-launch.mp4">Watch the full video with sound</a>
+  <a href="https://github.com/openping-in/OpenPing/blob/main/docs/assets/openping-launch.mp4">Watch the full video with sound</a>
 </p>
 
 OpenPing is an open-source, self-hostable WhatsApp workspace for managing contacts, building message
@@ -236,6 +236,7 @@ them at production data.
 | [`frontend/`](frontend/) | App routes, components, stores, and browser utilities |
 | [`docs/broadcast.md`](docs/broadcast.md) | Broadcast behavior and sending flow |
 | [`docs/inbox.md`](docs/inbox.md) | Inbox architecture, storage, and rollout details |
+| [`docs/plugins.md`](docs/plugins.md) | Extending OpenPing from a separate package |
 | [`docker-compose.yml`](docker-compose.yml) | Local services and persistent volumes |
 
 See the [frontend guide](frontend/README.md) for routing and static-build

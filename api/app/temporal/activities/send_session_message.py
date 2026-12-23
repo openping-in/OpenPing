@@ -14,7 +14,6 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from app.core import whatsapp_client as whatsapp
-from app.core.settings import settings
 from app.core.whatsapp_client import WhatsApp
 from app.utils.flow_media import FlowObjects, needs_upload
 from app.models.flows import FlowMedia
@@ -22,7 +21,7 @@ from app.repositories.flows import FlowRepository
 from app.services.inbox import queue_sent, settle_sent, stable
 from app.utils.flow_messages import MEDIA_REF, ContactInfo, build_message
 from app.models.templates import utcnow
-from app.core.whatsapp_connection import reload_into_settings
+from app.core.whatsapp_connection import resolve
 
 
 # No access token here: activity inputs are stored in plain text in Temporal's history and UI.
@@ -90,8 +89,8 @@ async def send_session_message(data: SendSessionMessageInput) -> str:
             raise ApplicationError("The step's file was deleted", type="MissingFile", non_retryable=True)
 
     async with AsyncSession(_engine()) as session:
-        await reload_into_settings(session)
-    meta = whatsapp.connect(settings.meta_access_token, timeout=httpx.Timeout(60.0, connect=10.0))
+        connection = await resolve(session, phone_number_id=data.phone_number_id)
+    meta = whatsapp.connect(connection.access_token if connection else None, timeout=httpx.Timeout(60.0, connect=10.0))
     info = activity.info()
     # The same thread message for every attempt of this step.
     mid = stable("flow", info.workflow_id, info.workflow_run_id, info.activity_id)

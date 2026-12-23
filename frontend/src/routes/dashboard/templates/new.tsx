@@ -57,7 +57,7 @@ function NewTemplatePage() {
         const source = list.find((t) => String(t.id) === from);
         if (!source) throw new Error("Template not found");
         if (!canDuplicate(source)) {
-          throw new Error("This template has parts OpenPing can't copy yet. Open it in WhatsApp Manager to change those parts.");
+          throw new Error("This template has parts we can't copy yet. Open it in WhatsApp Manager to change those parts.");
         }
         hydrate({ ...source, name: `${source.name}_copy` });
         setCopy({ id: from });

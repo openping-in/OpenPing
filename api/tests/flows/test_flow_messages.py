@@ -301,6 +301,7 @@ def send_errors():
     inbox copy is queued with the send's callback data and settled with how it ended."""
     import asyncio
     import dataclasses
+    from types import SimpleNamespace
     from unittest.mock import AsyncMock, patch
 
     from temporalio.common import RetryPolicy
@@ -327,7 +328,8 @@ def send_errors():
              "Unknown": MetaApiError(504, {}, retryable=False, maybe_sent=True),
              "Refused": MetaApiError(400, {"error": {"code": 131026}})}
     settled = {"retried": [], "Unknown": [("settle_sent", "UNKNOWN")], "Refused": [("settle_sent", "FAILED")]}
-    with patch.object(activity, "reload_into_settings", AsyncMock()), patch.object(activity, "_inbox", fake_inbox):
+    connection = SimpleNamespace(access_token="token")
+    with patch.object(activity, "resolve", AsyncMock(return_value=connection)), patch.object(activity, "_inbox", fake_inbox):
         with patch.object(WhatsApp, "send", AsyncMock(return_value={"messages": [{"id": "wamid.1"}]})) as send:
             assert run() == "wamid.1"
             assert send.call_args.kwargs["callback_data"] == "inbox:v1:c:m"

@@ -6,7 +6,7 @@ By taking part, you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Report a bug or ask for a feature
 
-- Search the [existing issues](https://github.com/Ruki111/OpenPing/issues) first.
+- Search the [existing issues](https://github.com/openping-in/OpenPing/issues) first.
 - Open a new issue. For a bug, give the steps to reproduce it, what you
   expected, what happened, and your version or commit.
 - For a large feature, open an issue first so we can agree on the design

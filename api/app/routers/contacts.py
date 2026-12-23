@@ -21,7 +21,8 @@ async def list_contacts(
     service: ContactService = Depends(get_contact_service),
 ):
     return await controller.list_contacts(
-        service, limit=limit, offset=offset, q=q, sort=sort, order=order
+        service, limit=limit, offset=offset, q=q, sort=sort, order=order,
+        params=request.query_params.multi_items(),
     )
 
 

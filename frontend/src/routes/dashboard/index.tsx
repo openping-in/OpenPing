@@ -5,6 +5,7 @@ import { API } from "@/lib/api"
 import { formatError } from "@/lib/api-error"
 import { totals, week } from "@/lib/overview-stats"
 import { Arrow, Avatar, PageHeader, PlusDisc, Skeleton, SkeletonRows, card, outlineBtn, primaryBtn } from "@/components/op"
+import { NumbersNote, OverviewNote, useCan, useNumbersManaged } from "@/ext/shell"
 import type { Broadcast, Counts } from "./broadcasts/-delivery"
 
 export const Route = createFileRoute("/dashboard/")({ component: Overview })
@@ -28,14 +29,20 @@ function Overview() {
   const [error, setError] = useState("")
   const [chats, setChats] = useState<Chat[] | null>(null)
   const [unread, setUnread] = useState<{ n: number; more: boolean } | null>(null)
+  // Only the sections this person may see.
+  const can = useCan()
+  const inbox = can("inbox.view")
+  const campaigns = can("broadcasts.view")
 
   useEffect(() => {
+    if (!inbox) return
     const get = (q: string) => fetch(`${API}/inbox/conversations${q}`, { credentials: "include" }).then((r) => (r.ok ? r.json() : null))
     get("").then((d) => setChats(d?.conversations?.slice(0, 4) ?? [])).catch(() => setChats([]))
     get("?unread=true").then((d) => d && setUnread({ n: d.conversations.length, more: !!d.next_cursor })).catch(() => {})
-  }, [])
+  }, [inbox])
 
   useEffect(() => {
+    if (!campaigns) return
     fetch(`${API}/broadcasts?limit=${LIMIT}`, { credentials: "include" })
       .then(async (res) => {
         const data = await res.json().catch(() => ({}))
@@ -44,7 +51,7 @@ function Overview() {
         setTotal(data.total ?? 0)
       })
       .catch((e: Error) => setError(e.message))
-  }, [])
+  }, [campaigns])
 
   const t = totals(rows ?? [])
   const days = week(rows ?? [])
@@ -59,16 +66,21 @@ function Overview() {
   return (
     <div className="flex flex-1 flex-col gap-4 px-6 pt-[26px] pb-6">
       <PageHeader title="Overview" subtitle="Every conversation, at a glance.">
-        <Link to="/dashboard/broadcasts/new" className={primaryBtn}>
-          <PlusDisc />
-          New campaign
-        </Link>
-        <Link to="/dashboard/contacts" className={outlineBtn}>Import contacts</Link>
+        {can("broadcasts.create") && (
+          <Link to="/dashboard/broadcasts/new" className={primaryBtn}>
+            <PlusDisc />
+            New campaign
+          </Link>
+        )}
+        {can("contacts.import") && <Link to="/dashboard/contacts" className={outlineBtn}>Import contacts</Link>}
       </PageHeader>
 
       {error && <p role="alert" className="m-0 rounded-xl bg-red-50 p-3 text-sm text-red-800">{error}</p>}
 
+      <OverviewNote inbox={inbox} campaigns={campaigns} />
+
       <section aria-label="Key numbers" className="grid grid-cols-[repeat(auto-fit,minmax(220px,1fr))] gap-3.5">
+        {campaigns && <>
         <div className="op-flame flex flex-col gap-3 rounded-[22px] px-5 pt-5 pb-[18px]">
           <div className="flex items-center justify-between">
             <span className="text-base font-semibold">Messages sent</span>
@@ -93,17 +105,18 @@ function Overview() {
             </div>
           </div>
         ))}
-        <div className={`${card} flex flex-col gap-3 px-5 pt-5 pb-[18px]`}>
+        </>}
+        {inbox && <div className={`${card} flex flex-col gap-3 px-5 pt-5 pb-[18px]`}>
           <div className="flex items-center justify-between">
             <span className="text-base font-semibold">Unread chats</span>
             <Link to="/dashboard/inbox" aria-label="Open the Inbox" className="flex size-9 items-center justify-center rounded-full border border-[var(--op-line-3)]"><Arrow /></Link>
           </div>
           <div className="op-display text-[50px] leading-none font-semibold tracking-[-0.04em]">{unread ? `${unread.n}${unread.more ? "+" : ""}` : <Skeleton className="my-[5px] h-10 w-24" />}</div>
           <div className="text-[13px] text-[var(--op-rust)]">{unread?.n ? "Waiting for a reply in the Inbox" : "You're all caught up"}</div>
-        </div>
+        </div>}
       </section>
 
-      <div className="flex flex-wrap gap-3.5">
+      {campaigns && <div className="flex flex-wrap gap-3.5">
         <section aria-label="Message analytics" className={`${card} flex min-w-0 flex-[1.7_1_440px] flex-col gap-3.5 px-[22px] pt-5 pb-[18px]`}>
           <div className="flex items-center justify-between">
             <h2 className={h2}>Message analytics</h2>
@@ -192,10 +205,10 @@ function Overview() {
           {rows && !rows.length && <p className="m-0 py-4 text-center text-[13px] text-[var(--op-muted)]">No campaigns yet.</p>}
           {!rows && <SkeletonRows n={4} avatar={30} />}
         </section>
-      </div>
+      </div>}
 
       <div className="flex flex-wrap gap-3.5">
-        <section aria-label="Recent conversations" className={`${card} flex min-w-0 flex-[1.3_1_360px] flex-col gap-1 px-[22px] pt-5 pb-3`}>
+        {inbox && <section aria-label="Recent conversations" className={`${card} flex min-w-0 flex-[1.3_1_360px] flex-col gap-1 px-[22px] pt-5 pb-3`}>
           <div className="flex items-center justify-between pb-2">
             <h2 className={h2}>Recent conversations</h2>
             <Link to="/dashboard/inbox" className={smallOutline}>Inbox</Link>
@@ -226,14 +239,14 @@ function Overview() {
           ) : (
             <p className="m-0 py-4 text-center text-[13px] text-[var(--op-muted)]">No conversations yet. Customer messages show up here.</p>
           )}
-        </section>
+        </section>}
 
-        <section aria-label="Delivery" className={`${card} flex min-w-0 flex-[1_1_280px] flex-col gap-1.5 px-[22px] pt-5 pb-[18px]`}>
+        {campaigns && <section aria-label="Delivery" className={`${card} flex min-w-0 flex-[1_1_280px] flex-col gap-1.5 px-[22px] pt-5 pb-[18px]`}>
           <h2 className={h2}>Delivery health</h2>
           <Gauge {...t} />
-        </section>
+        </section>}
 
-        <WhatsAppCard />
+        {can("whatsapp.view") && <WhatsAppCard campaigns={campaigns} />}
       </div>
     </div>
   )
@@ -292,13 +305,15 @@ type Connection = {
 type Allowance = { known: boolean; unlimited: boolean; limit: number | null; used: number; available: number | null }
 
 // The connected number, whether it can send right now, and Meta's 24h unique-recipient limit.
-function WhatsAppCard() {
+function WhatsAppCard({ campaigns }: { campaigns: boolean }) {
+  const managed = useNumbersManaged()
   const [conn, setConn] = useState<Connection | null>(null)
   const [room, setRoom] = useState<Allowance | null>(null)
   useEffect(() => {
     fetch(`${API}/whatsapp/connection`, { credentials: "include" }).then((r) => (r.ok ? r.json() : null)).then(setConn).catch(() => {})
-    fetch(`${API}/broadcasts/allowance`, { credentials: "include" }).then((r) => (r.ok ? r.json() : null)).then(setRoom).catch(() => {})
-  }, [])
+    // The daily limit is a campaigns route.
+    if (campaigns) fetch(`${API}/broadcasts/allowance`, { credentials: "include" }).then((r) => (r.ok ? r.json() : null)).then(setRoom).catch(() => {})
+  }, [campaigns])
   const problem = conn && (!conn.connected ? "Not connected" : conn.configuration_error || (conn.sending_ready === false ? "Sending isn't ready" : ""))
   const short = problem && /expired/i.test(problem) ? "The access token has expired, so messages can't be sent." : problem
   return (
@@ -332,7 +347,8 @@ function WhatsAppCard() {
           ) : null}
         </div>
       )}
-      {problem && (
+      {problem && managed && <NumbersNote short />}
+      {problem && !managed && (
         <Link to="/dashboard/settings" hash="whatsapp" className="mt-1 flex min-h-10 items-center justify-center rounded-full bg-[#C2410C] text-[13px] font-semibold text-white no-underline">
           {conn?.connected ? "Reconnect WhatsApp" : "Connect WhatsApp"}
         </Link>

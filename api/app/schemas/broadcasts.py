@@ -34,6 +34,10 @@ class BroadcastCreate(TemplateVariables):
     def _validate_audience(self) -> "BroadcastCreate":
         if (self.upload_id is not None) + bool(self.upload_ids) + bool(self.contact_ids) != 1:
             raise ValueError("Choose an upload, or select at least one contact")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_schedule(self) -> "BroadcastCreate":
         if self.scheduled_at is not None:
             if self.scheduled_at.tzinfo is None:
                 raise ValueError("scheduled_at needs a timezone offset")

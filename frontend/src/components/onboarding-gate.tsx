@@ -2,14 +2,17 @@ import { useNavigate } from "@tanstack/react-router"
 import { useEffect, useState } from "react"
 
 import { API } from "@/lib/api"
+import { useOnboardingExempt } from "@/ext/shell"
 import { Skeleton } from "@/components/op"
 
 // Redirect unconnected users to onboarding; wait for status to avoid flashing the dashboard.
 export function OnboardingGate({ children }: { children: React.ReactNode }) {
   const navigate = useNavigate()
   const [ready, setReady] = useState(false)
+  const exempt = useOnboardingExempt()
 
   useEffect(() => {
+    if (exempt !== false) return
     let cancelled = false
     fetch(`${API}/whatsapp/connection`, { credentials: "include" })
       .then((res) => (res.ok ? res.json() : null))
@@ -26,9 +29,9 @@ export function OnboardingGate({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true
     }
-  }, [navigate])
+  }, [navigate, exempt])
 
-  if (ready) return <>{children}</>
+  if (exempt || ready) return <>{children}</>
   return (
     <div role="status" aria-label="Loading" className="flex flex-1 flex-col gap-4 px-6 pt-[26px] pb-6">
       <Skeleton className="h-9 w-48" />

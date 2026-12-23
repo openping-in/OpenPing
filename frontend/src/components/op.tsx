@@ -150,7 +150,7 @@ export function BackHeader({ back, title, badge, subtitle }: { back: React.React
   )
 }
 
-export const backBtn = "mt-1.5 flex size-10 flex-none items-center justify-center rounded-full border border-[var(--op-line-3)] bg-[var(--op-card)]"
+export const backBtn = "flex size-10 flex-none items-center justify-center rounded-full border border-[var(--op-line-3)] bg-[var(--op-card)]"
 
 export function BackIcon() {
   return (

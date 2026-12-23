@@ -4,6 +4,7 @@ import { toast } from "sonner"
 import { confirmAction } from "@/components/op"
 import { API } from "@/lib/api"
 import { formatError } from "@/lib/api-error"
+import { NumbersNote, useNumbersManaged } from "@/ext/shell"
 
 import { Badge, Field, FormCard, ICON, Icon, Sheet, SheetSave, field, ghostBtn, sheetCancelBtn } from "./-parts"
 
@@ -44,7 +45,9 @@ export function CopyRow({ label, where, value, shown = true, onToggle }: { label
 }
 
 export function WhatsAppSheet({ conn, onClose, onChanged }: { conn: Connection; onClose: () => void; onChanged: () => void }) {
-  const fromServerConfig = conn.source === "environment"
+  // Read only when the server config sets it, or when someone else manages the numbers.
+  const managed = useNumbersManaged()
+  const fromServerConfig = conn.source === "environment" || managed
   const start = { waba: conn.waba_id ?? "", phone: conn.phone_number_id ?? "" }
   const [draft, setDraft] = useState({ ...start, secret: "", token: "" })
   const [showVerify, setShowVerify] = useState(false)
@@ -97,7 +100,7 @@ export function WhatsAppSheet({ conn, onClose, onChanged }: { conn: Connection; 
   }
 
   async function disconnect() {
-    if (!(await confirmAction("Disconnect WhatsApp?", "It stops sending and receiving in OpenPing. Past chats and contacts stay, and you can connect it again any time.", "Disconnect", { danger: true }))) return
+    if (!(await confirmAction("Disconnect WhatsApp?", "It stops sending and receiving here. Past chats and contacts stay, and you can connect it again any time.", "Disconnect", { danger: true }))) return
     setBusy(true)
     try {
       const res = await fetch(`${API}/whatsapp/connection`, { method: "DELETE", credentials: "include" })
@@ -119,7 +122,7 @@ export function WhatsAppSheet({ conn, onClose, onChanged }: { conn: Connection; 
   return (
     <Sheet
       title="WhatsApp account"
-      sub="The number OpenPing sends from and receives on."
+      sub="The number you send from and receive on."
       onRequestClose={close}
       onEnter={save}
       footer={
@@ -145,10 +148,12 @@ export function WhatsAppSheet({ conn, onClose, onChanged }: { conn: Connection; 
 
       {fromServerConfig ? (
         <>
-          <div className="flex items-start gap-2.5 rounded-[14px] bg-[var(--op-chip)] px-3.5 py-3 text-xs leading-normal text-[var(--op-ink-2)]">
-            <span className="mt-px text-[var(--op-ink-3)]"><Icon d={ICON.padlock} size={15} width={1.8} /></span>
-            <span>These come from your server config, so they can’t be changed here.</span>
-          </div>
+          {managed ? <NumbersNote /> : (
+            <div className="flex items-start gap-2.5 rounded-[14px] bg-[var(--op-chip)] px-3.5 py-3 text-xs leading-normal text-[var(--op-ink-2)]">
+              <span className="mt-px text-[var(--op-ink-3)]"><Icon d={ICON.padlock} size={15} width={1.8} /></span>
+              <span>These come from your server config, so they can’t be changed here.</span>
+            </div>
+          )}
           <FormCard className="py-1">
             <CopyRow label="Phone number ID" where="From Meta" value={conn.phone_number_id ?? ""} />
             <CopyRow label="Business account ID" where="From Meta" value={conn.waba_id ?? ""} />

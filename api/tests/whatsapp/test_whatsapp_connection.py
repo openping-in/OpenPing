@@ -17,6 +17,7 @@ from app.core import whatsapp_connection as connection
 from app.core.whatsapp_client import MetaApiError
 from app.models.ids import new_id
 from app.models.whatsapp import EncryptedString, WhatsAppConnection
+from app.repositories.whatsapp import WhatsAppConnectionRepository
 from app.routers.whatsapp import router
 from app.core.db import get_session
 from app.routers.broadcasts import router as broadcasts_router
@@ -210,7 +211,35 @@ async def run():
             response = await client.put("/whatsapp/connection", json=body)
             assert response.status_code == 400, response.text
             assert response.json()["detail"] == "The app secret doesn't match this access token's Meta app."
+
+    await per_task()
     print("WhatsApp credential sources: all checks passed (offline)")
+
+
+async def per_task():
+    """Each task keeps the connection it resolved: with several numbers connected, one task's never
+    becomes another's."""
+    rows = [WhatsAppConnection(id=i, waba_id=f"W{i}", phone_number_id=f"N{i}", access_token=f"t{i}",
+                               app_secret=f"s{i}", webhook_verify_token="") for i in (1, 2)]
+
+    async def get(self, *, waba_id=None, phone_number_id=None):
+        return next((r for r in rows if waba_id in (None, r.waba_id) and phone_number_id in (None, r.phone_number_id)), None)
+
+    async def credentials(number: str) -> str:
+        await connection.resolve(None, phone_number_id=number)
+        await asyncio.sleep(0.01)  # the other task resolves meanwhile
+        return connection.current().access_token
+
+    with patch.object(connection, "_configured", config(app_env="production")), \
+            patch.object(settings, "app_env", "production"), patch.object(WhatsAppConnectionRepository, "get", get):
+        assert await asyncio.gather(credentials("N1"), credentials("N2")) == ["t1", "t2"]
+        # A number nobody connected never borrows another connection's credentials.
+        connection.apply_to_settings(rows[0])
+        try:
+            assert await connection.resolve(None, phone_number_id="N3") is None
+            assert not connection.configured() and connection.current().access_token == ""
+        finally:
+            connection.apply_to_settings(None)
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@
 Do not open a public issue for a security problem.
 
 Report it privately through GitHub:
-[Report a vulnerability](https://github.com/Ruki111/OpenPing/security/advisories/new).
+[Report a vulnerability](https://github.com/openping-in/OpenPing/security/advisories/new).
 
 Include:
 

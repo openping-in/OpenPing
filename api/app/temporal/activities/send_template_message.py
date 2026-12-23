@@ -5,8 +5,7 @@ from temporalio import activity
 
 from app.core.db import engine
 from app.core import whatsapp_client as whatsapp
-from app.core.settings import settings
-from app.core.whatsapp_connection import reload_into_settings
+from app.core.whatsapp_connection import resolve
 
 
 # No access token here: activity inputs are stored in plain text in Temporal's history and UI.
@@ -24,7 +23,7 @@ class SendTemplateMessageInput:
 @activity.defn
 async def send_template_message(data: SendTemplateMessageInput) -> dict:
     async with AsyncSession(engine) as session:
-        await reload_into_settings(session)
-    return await whatsapp.connect(settings.meta_access_token, timeout=15.0).send_template_message(
+        connection = await resolve(session, phone_number_id=data.phone_number_id)
+    return await whatsapp.connect(connection.access_token if connection else None, timeout=15.0).send_template_message(
         to=data.to, name=data.template_name, language=data.language_code,
         components=data.components, phone_number_id=data.phone_number_id)

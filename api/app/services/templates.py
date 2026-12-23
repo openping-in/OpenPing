@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.db import get_session
-from app.core.settings import settings
+from app.core.whatsapp_connection import configured
 from app.utils.message_payload import MEDIA_FORMATS, MissingValue, sample_link
 from app.utils.template_payload import (
     from_meta_components,
@@ -77,7 +77,7 @@ def _meta_http_error(error: "whatsapp.MetaApiError") -> HTTPException:
 def _require_meta_configured() -> None:
     """Require credentials before changing Meta-backed rows, even if the current connection is
     unconfigured."""
-    if not settings.meta_configured:
+    if not configured():
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=(
@@ -321,7 +321,7 @@ class TemplateService:
         )
 
         submitted = False
-        if settings.meta_configured:
+        if configured():
             try:
                 response = await whatsapp.create_message_template(
                     name=body.name,
@@ -399,7 +399,7 @@ class TemplateService:
         """Reconcile with Meta, repairing missed webhooks and importing templates created outside
         OpenPing. Returns (updated, imported, checked)."""
         waba_id = await self.repo.active_waba_id()
-        if not settings.meta_configured:
+        if not configured():
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="WhatsApp Cloud API is not configured",
@@ -574,7 +574,7 @@ class TemplateService:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=(
-                    "This template uses components OpenPing cannot rebuild, so an "
+                    "This template uses components this app cannot rebuild, so an "
                     "edit here would drop them. Edit it in WhatsApp Manager and "
                     "press Sync."
                 ),
@@ -595,7 +595,7 @@ class TemplateService:
                 logger.warning("Edit to template %s rejected: %s", template.name, error)
                 raise _meta_http_error(error) from error
             submitted = True
-        elif settings.meta_configured:
+        elif configured():
             # A DRAFT saved before credentials existed. Editing it is the natural
             # moment to finally submit it.
             try:

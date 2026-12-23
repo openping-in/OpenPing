@@ -6,16 +6,17 @@ Properties default to empty so a draft can be saved half-built; `problems()`
 says what still has to be filled in before the flow can go live."""
 
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
 from app.models.ids import Id
 
 NodeKind = Literal["trigger", "action"]
-NodeGroup = Literal["triggers", "messages", "interactive", "templates"]
+NodeGroup = str  # "triggers", "messages", "interactive", "templates", or a plugin's own
 MatchMode = Literal["exact", "contains", "starts", "regex"]
 Source = Literal["text", "button_reply", "list_reply", "media_caption"]
 WindowFallback = Literal["template", "skip", "error"]
@@ -837,6 +838,11 @@ class CatalogNode:
     window: Literal["any", "session"] = "any"
     # What the steps library shows next to the step, e.g. a requirement.
     tag: str = ""
+    # A trigger that also takes messages without text, like a voice note.
+    any_message: bool = False
+    # A plugin's own step: async (properties, FlowWorkflowInput) -> the output port to follow, or
+    # None to stop. Runs inside the workflow, so its work belongs in activities (hooks.flow_activities).
+    run: Callable[[dict, Any], Awaitable[str | None]] | None = None
 
     def ports(self, properties: dict) -> tuple[str, ...]:
         """Output ports for this node's settings; waiting steps have one per expected answer."""

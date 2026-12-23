@@ -4,6 +4,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.core.db import get_session
 from app.utils.flow_media import file_refs
 from app.models.flows import FlowMedia, FlowWorkflow
+from app.plugins import hooks
 from app.utils.node_catalog import NODE_CATALOG
 from app.repositories.flows import FlowRepository
 from app.schemas.flows import FlowGraph, FlowWorkflowCreate, FlowWorkflowUpdate
@@ -29,7 +30,7 @@ class FlowService:
             label = NODE_CATALOG[node["type"]].label
             for media_id, kind in rs:
                 media = found.get(media_id)
-                if media is None or media.owner_id != owner_id or media.kind != kind:
+                if media is None or not hooks.owns(media.owner_id, owner_id) or media.kind != kind:
                     text = "The chosen file is gone; choose another"
                 elif node["properties"].get("voice") and media.mime != "audio/ogg":
                     text = "Voice messages need an OGG (Opus) file"
@@ -46,7 +47,7 @@ class FlowService:
 
     async def get_owned(self, owner_id: str, flow_id: str) -> FlowWorkflow:
         flow = await self.repo.get(flow_id)
-        if flow is None or flow.owner_id != owner_id:
+        if flow is None or not hooks.owns(flow.owner_id, owner_id):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Flow not found")
         return flow
 
@@ -83,7 +84,7 @@ class FlowService:
 
     async def owned_media(self, owner_id: str, media_id: str) -> FlowMedia:
         media = await self.repo.get_media(media_id)
-        if media is None or media.owner_id != owner_id:
+        if media is None or not hooks.owns(media.owner_id, owner_id):
             raise HTTPException(404, "File not found")
         return media
 

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 import httpx
 
-from app.core.settings import settings
+from app.core.whatsapp_connection import current
 from app.core import clickhouse
 from app.utils import pacing
 
@@ -59,7 +59,7 @@ class Allowance:
             )
         if self.status == "wait":
             return (
-                f"Meta allows {self.limit:,} different people per 24 hours; OpenPing messaged {self.used:,} "
+                f"Meta allows {self.limit:,} different people per 24 hours; you messaged {self.used:,} "
                 f"in the last 24 hours, so {self.available:,} are left and this broadcast needs {self.needed:,}."
             )
         if self.status == "unknown":
@@ -68,7 +68,7 @@ class Allowance:
 
 
 async def used_last_24h() -> int:
-    return int((await clickhouse.execute(_USED, timeout=60, params={"waba": settings.meta_waba_id})).strip() or 0)
+    return int((await clickhouse.execute(_USED, timeout=60, params={"waba": current().waba_id})).strip() or 0)
 
 
 async def check(phone_number_id: str, needed: int) -> Allowance:

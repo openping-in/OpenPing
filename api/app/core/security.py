@@ -103,7 +103,7 @@ def decode_access_token(token: str) -> tuple[str, str]:
         settings.jwt_secret_key,
         algorithms=[settings.jwt_algorithm],
     )
-    # Purpose tokens (magic links, which EE still sends) share the key; never take one as a login.
+    # Purpose tokens (a plugin's magic links) share the key; never take one as a login.
     if "purpose" in payload:
         raise InvalidTokenError("Not an access token")
     sub, sid = payload.get("sub"), payload.get("sid")

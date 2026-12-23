@@ -162,13 +162,11 @@ def checksum_matches(expected, actual):
 
 async def retrieve(asset):
     from app.core.db import engine
-    from app.core.whatsapp_connection import uses_environment
     async with AsyncSession(engine) as session:
-        waba, number, connection = await active_scope(session)
+        waba, number, connection = await active_scope(session, phone_number_id=asset.phone_number_id)
     if (asset.waba_id, asset.phone_number_id) != (waba, number):
         raise ValueError("Original media sender is disconnected")
-    token = connection.access_token if connection and not uses_environment() else settings.meta_access_token
-    meta = whatsapp.connect(token)
+    meta = whatsapp.connect(connection.access_token)
     metadata = await meta.get_media(asset.provider_id, phone_number_id=asset.phone_number_id)
     mime = str(metadata.get("mime_type", asset.mime)).split(";", 1)[0].lower()
     if asset.kind not in LIMITS or mime not in MIMES[asset.kind]:

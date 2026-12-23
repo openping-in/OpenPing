@@ -482,7 +482,7 @@ body:has(.op-app) {
   font-weight: 600;
 }
 
-/* The inbox thread: WhatsApp's layout in OpenPing's colours. Template previews keep .op-wa's real ones,
+/* The inbox thread: WhatsApp's layout in the app's colours. Template previews keep .op-wa's real ones,
    except on the Campaigns and Templates pages, which show the message as the thread will.
    :root.dark in the selector so this outranks .op-wa's dark values. */
 :root .op-chat,
