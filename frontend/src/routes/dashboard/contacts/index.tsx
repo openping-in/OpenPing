@@ -5,6 +5,7 @@ import { API } from "@/lib/api";
 import { formatError } from "@/lib/api-error";
 import { toast } from "sonner";
 import { PageHeader, PlusDisc, Skeleton, SkeletonRows, card, outlineBtn, primaryBtn } from "@/components/op";
+import { useCan } from "@/ext/shell";
 import { CountryPicker } from "@/components/country-picker";
 import { COUNTRIES } from "@/lib/countries";
 import { ContactsTable } from "./-contacts-table";
@@ -20,6 +21,7 @@ export const Route = createFileRoute("/dashboard/contacts/")({
 });
 
 function ContactsPage() {
+  const can = useCan();
   const [refreshKey, setRefreshKey] = useState(0);
   const { q, open } = Route.useSearch();
   const navigate = useNavigate();
@@ -47,13 +49,17 @@ function ContactsPage() {
   return (
     <div className="flex flex-1 flex-col gap-4 px-6 pt-[26px] pb-6">
       <PageHeader title="Contacts" subtitle="Everyone who has said hello, in one place. The full CRM, with custom fields and filters, is in the Enterprise Edition.">
-        <button type="button" className={primaryBtn} onClick={() => setPanel(panel === "add" ? null : "add")} aria-expanded={panel === "add"}>
-          <PlusDisc />
-          Add contact
-        </button>
-        <button type="button" className={outlineBtn} onClick={() => setPanel(panel === "import" ? null : "import")} aria-expanded={panel === "import"}>
-          Import CSV
-        </button>
+        {can("contacts.create") && (
+          <button type="button" className={primaryBtn} onClick={() => setPanel(panel === "add" ? null : "add")} aria-expanded={panel === "add"}>
+            <PlusDisc />
+            Add contact
+          </button>
+        )}
+        {can("contacts.import") && (
+          <button type="button" className={outlineBtn} onClick={() => setPanel(panel === "import" ? null : "import")} aria-expanded={panel === "import"}>
+            Import CSV
+          </button>
+        )}
       </PageHeader>
 
       {panel === "add" && <AddContact onAdded={() => setRefreshKey((k) => k + 1)} onClose={() => setPanel(null)} />}

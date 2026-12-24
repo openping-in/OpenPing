@@ -8,6 +8,7 @@ import { formatError } from "@/lib/api-error";
 import { totals } from "@/lib/overview-stats";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Pager, PageHeader, PlusDisc, Skeleton, SkeletonRows, card, outlineBtn, primaryBtn, usePage } from "@/components/op";
+import { useCan } from "@/ext/shell";
 import {
   BROADCAST_STATUS_STYLES,
   broadcastStatusLabel,
@@ -44,6 +45,7 @@ const titleCase = (s: string) => `${s[0]?.toUpperCase() ?? ""}${s.slice(1).toLow
 const td = "border-b border-[var(--op-chip)] px-3 py-2.5";
 
 function BroadcastsPage() {
+  const mayCreate = useCan()("broadcasts.create");
   const navigate = useNavigate();
   const [broadcasts, setBroadcasts] = useState<Row[]>([]);
   const [total, setTotal] = useState(0);
@@ -120,10 +122,12 @@ function BroadcastsPage() {
         title="Campaigns"
         subtitle={`Approved templates sent to a list of contacts.${sending > 0 ? ` ${sending} still sending.` : ""}`}
       >
-        <Link to="/dashboard/broadcasts/new" className={primaryBtn}>
-          <PlusDisc />
-          New campaign
-        </Link>
+        {mayCreate && (
+          <Link to="/dashboard/broadcasts/new" className={primaryBtn}>
+            <PlusDisc />
+            New campaign
+          </Link>
+        )}
         <RefreshButton busy={refreshing} onClick={refresh} className={outlineBtn} />
       </PageHeader>
 
@@ -254,7 +258,7 @@ function BroadcastsPage() {
                     ) : (
                       <span className="flex flex-col items-center gap-3">
                         No campaigns yet.
-                        <Link to="/dashboard/broadcasts/new" className={`${primaryBtn} min-h-10 pl-[22px] text-[13px]`}>Create your first campaign</Link>
+                        {mayCreate && <Link to="/dashboard/broadcasts/new" className={`${primaryBtn} min-h-10 pl-[22px] text-[13px]`}>Create your first campaign</Link>}
                       </span>
                     )}
                   </td>

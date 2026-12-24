@@ -23,7 +23,9 @@ export function TemplateSheet({
   onClose: () => void;
   onDelete: (t: Template) => void;
 }) {
-  const mayTest = useCan()("broadcasts.create") && canUse(t);
+  const can = useCan();
+  const maySend = can("broadcasts.create") && canUse(t);
+  const mayEdit = can("templates.edit");
   const [testing, setTesting] = useState(false);
   const testBtn = useRef<HTMLButtonElement>(null);
   const problem = explain(t);
@@ -100,7 +102,7 @@ export function TemplateSheet({
             </section>
 
             <div className="flex flex-wrap gap-2">
-              {canDuplicate(t) ? (
+              {!can("templates.create") ? null : canDuplicate(t) ? (
                 <Link to="/dashboard/templates/new" search={{ from: String(t.id) }} className={btnLight} onClick={onClose}>
                   Duplicate
                 </Link>
@@ -109,35 +111,37 @@ export function TemplateSheet({
                   Duplicate
                 </span>
               )}
-              {t.status === "APPROVED" && (
+              {mayEdit && t.status === "APPROVED" && (
                 <Link to="/dashboard/templates/$id/edit" params={{ id: String(t.id) }} className={btnLight}>
                   Edit
                 </Link>
               )}
               <span className="flex-1" />
-              <button type="button" onClick={() => onDelete(t)} className="min-h-8 cursor-pointer border-0 bg-transparent px-1 text-[13px] font-semibold text-[var(--op-bad)]">
-                Delete
-              </button>
+              {can("templates.delete") && (
+                <button type="button" onClick={() => onDelete(t)} className="min-h-8 cursor-pointer border-0 bg-transparent px-1 text-[13px] font-semibold text-[var(--op-bad)]">
+                  Delete
+                </button>
+              )}
             </div>
-            {editNote && <span className="text-xs leading-snug text-[var(--op-muted)]">{editNote}</span>}
+            {mayEdit && editNote && <span className="text-xs leading-snug text-[var(--op-muted)]">{editNote}</span>}
           </div>
 
           <div className={`${testing ? "hidden sm:flex" : "flex"} flex-none justify-end gap-2.5 border-t border-[var(--op-line)] bg-[var(--op-card)] px-5 py-3.5`}>
             <button type="button" onClick={onClose} className="hidden min-h-11 cursor-pointer rounded-full border-0 bg-[var(--op-field)] px-[18px] text-sm font-semibold text-[var(--op-ink)] sm:block">
               Close
             </button>
-            {mayTest && !testing && (
+            {maySend && !testing && (
               <button ref={testBtn} type="button" onClick={() => setTesting(true)} className="min-h-11 flex-1 cursor-pointer rounded-full border-0 bg-[var(--op-peach-2)] px-5 text-sm font-semibold text-[var(--op-rust)] shadow-[inset_0_0_0_1px_var(--op-peach-line)] sm:flex-none">
                 Send test
               </button>
             )}
-            {canUse(t) && !testing && (
+            {maySend && !testing && (
               <Link to="/dashboard/broadcasts/new" search={{ template: String(t.id) }} className="flex min-h-11 flex-1 items-center justify-center gap-2 whitespace-nowrap sm:flex-none rounded-full bg-[#C2410C] px-5 text-sm font-semibold text-white no-underline">
                 <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d={SEND_ICON} /></svg>
                 Use in campaign
               </Link>
             )}
-            {canFix(t) && (
+            {mayEdit && canFix(t) && (
               <Link to="/dashboard/templates/$id/edit" params={{ id: String(t.id) }} className="flex min-h-11 items-center rounded-full bg-[var(--op-solid)] px-5 text-sm font-semibold text-white no-underline">
                 {fixLabel(t)}
               </Link>

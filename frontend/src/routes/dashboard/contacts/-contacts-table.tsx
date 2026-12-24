@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { API } from "@/lib/api";
 import { formatError } from "@/lib/api-error";
 import { Chip, Avatar, SkeletonRows, card, confirmAction, Pager } from "@/components/op";
+import { useCan } from "@/ext/shell";
 
 type Contact = {
   id: string;
@@ -93,6 +94,7 @@ function MessageButton({ contact }: { contact: Contact }) {
 }
 
 export function ContactsTable({ refreshKey, initialSearch = "" }: { refreshKey?: number; initialSearch?: string }) {
+  const maySend = useCan()("broadcasts.create");
   const [data, setData] = useState<Contact[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(0);
@@ -156,14 +158,14 @@ export function ContactsTable({ refreshKey, initialSearch = "" }: { refreshKey?:
               <button type="button" onClick={() => setPicked(new Set())} className="cursor-pointer border-0 bg-transparent p-0 text-[13px] font-semibold text-[var(--op-rust)] hover:underline">Clear</button>
             </span>
           )}
-          <Link
+          {maySend && <Link
             to="/dashboard/broadcasts/new"
             search={picked.size ? { contacts: [...picked].join(",") } : {}}
             className="flex min-h-[34px] items-center gap-2 rounded-full bg-[var(--op-solid)] px-3.5 text-[13px] font-semibold text-white no-underline"
           >
             <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="#FFB27A"><path d="M3.5 11.2 20 4l-6.6 16.3-2.6-6.9z" /></svg>
             {picked.size ? `Send campaign to ${picked.size}` : "Send campaign"}
-          </Link>
+          </Link>}
         </div>
       </div>
       <div className="relative overflow-x-auto">
