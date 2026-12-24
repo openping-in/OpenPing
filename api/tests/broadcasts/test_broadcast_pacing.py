@@ -16,6 +16,7 @@ from app.models.contacts import Contact
 from app.core.settings import settings
 from app.models.templates import utcnow
 from app.core import whatsapp_client as whatsapp
+from tests import workspace
 from tests.broadcasts.test_broadcasts_api import (
     PASSWORD, RUN, USER, VARIABLES, SendStub, cleanup, drain, drop_clickhouse, run_once, seed,
     skip_rabbitmq, use_clickhouse,
@@ -51,6 +52,7 @@ async def run() -> int:
         await session.flush()
         ids = [c.id for c in contacts]
         await session.commit()
+    await workspace.own(engine, owner_id)  # and so these contacts
 
     try:
         with patch.object(whatsapp, "send_template_message", side_effect=stub.send):

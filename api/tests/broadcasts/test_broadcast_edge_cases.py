@@ -14,6 +14,7 @@ from app.core.db import engine
 from app.core.settings import settings
 from app.core import whatsapp_client as whatsapp
 from app.models.contacts import Contact
+from tests import workspace
 from tests.broadcasts.test_broadcasts_api import (
     PASSWORD, RUN, USER, VARIABLES, SendStub, cleanup, drain, post_webhook,
     seed, skip_rabbitmq, use_clickhouse, drop_clickhouse, webhook_statuses,
@@ -168,6 +169,7 @@ async def run():
                     for contact in contacts:
                         await session.refresh(contact)
                     mixed_contacts = [contact.id for contact in contacts]
+                await workspace.own(engine, owner_id)  # and so these contacts
                 sender._CHUNK = 50  # so 80 contacts are two chunks
                 response = await client.post("/broadcasts", json={
                     "name": "Mixed results across chunks", "template_id": template_id,

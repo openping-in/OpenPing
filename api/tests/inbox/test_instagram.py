@@ -30,6 +30,7 @@ from app.utils import inbox_media
 from app.workers import inbox_sender as sender
 from app.workers import inbox_worker as jobs
 from app.workers import webhook_worker as ingress
+from tests import workspace
 from tests.auth.accounts import create, login_cookie
 
 IG, IG2, BUYER = "17841400000000001", "17841400000000002", "9001"
@@ -66,6 +67,7 @@ async def run():
     settings.public_api_url = "https://api.example.test"
     await init_db()
     [actor] = await create("shop@example.test")
+    await workspace.own(engine, actor)
 
     calls, answers = [], {}
 

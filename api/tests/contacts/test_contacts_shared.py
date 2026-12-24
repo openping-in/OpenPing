@@ -93,6 +93,7 @@ async def run() -> int:
 
         settings.meta_waba_id = waba_a
         await workspace.own(engine, owner_id, waba_a)
+        org_id = (await sql("SELECT org_id FROM contacts WHERE id = :i", i=ada_id)).scalar_one()
 
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://tests") as client:
             assert (await client.post("/auth/login", json={"email": USER["email"], "password": PASSWORD})).status_code == 200
