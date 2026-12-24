@@ -16,6 +16,7 @@ import {
   variableTokens,
 } from "@/stores/template-builder";
 
+import { FieldProblem } from "./-field-problem";
 import { Chip, Icon, MEDIA_SIZE_NOTE, Switch, Well, field, fieldWarn, hintCls, labelCls, Required } from "./-form-parts";
 
 const SAMPLE_ACCEPT: Record<string, string> = {
@@ -205,6 +206,7 @@ export function BodyFields() {
           <span>{named ? "{{first_name}}" : "{{1}}"} is swapped for each person's details, like their name. Use *bold* and _italic_.</span>
           <span className={`flex-none ${s.bodyText.length > max * 0.95 ? "text-[var(--op-bad)]" : ""}`}>{s.bodyText.length.toLocaleString()} / {max.toLocaleString()}</span>
         </span>
+        <FieldProblem area="body" />
       </div>
 
       {tokens.length > 0 && (
