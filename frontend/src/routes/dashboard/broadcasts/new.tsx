@@ -694,7 +694,7 @@ function NewBroadcastPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
-                      <Button id="broadcast-file" type="button" variant="outline" className="min-w-0 flex-1 justify-between font-normal sm:min-w-72">
+                      <Button id="broadcast-file" type="button" variant="outline" className="min-w-0 flex-[1_1_100%] justify-between font-normal sm:min-w-72 sm:flex-1">
                         <span className="flex min-w-0 items-center gap-2">
                           <FileIcon aria-hidden="true" className="size-4 flex-none text-[#C2410C]" />
                           <span className={`truncate ${chosenUploads.length ? "" : "text-muted-foreground"}`}>
