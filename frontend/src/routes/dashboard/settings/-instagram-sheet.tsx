@@ -92,7 +92,7 @@ export function InstagramSheet({ accounts, readOnly = false, onClose, onChanged 
         <FormCard className="flex flex-col gap-3">
           <h3 className="m-0 text-sm font-semibold">{accounts.length ? "Connect another, or replace a token" : "Connect an account"}</h3>
           <p className="m-0 text-xs leading-normal text-[var(--op-muted)]">In your Meta app, open Instagram → API setup with Instagram login. Add your professional account there and generate its token.</p>
-          <Field label="Access token" hint="From “Generate access tokens”. OpenPing renews it for you.">
+          <Field label="Access token" hint="From “Generate access tokens”. It is renewed for you.">
             <input type="password" value={token} onChange={(e) => setToken(e.target.value.slice(0, 1000))} placeholder="IGAA…" autoComplete="off" spellCheck={false} className={input} />
           </Field>
           <Field label="Instagram app secret" hint="At the top of the same page. It proves that messages really come from Meta.">
