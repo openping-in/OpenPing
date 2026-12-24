@@ -297,7 +297,7 @@ async def test_schedule_backoff_pause(user_id, template_id, stub) -> None:
     stub.rate_limit_once.add(f"5{RUN_N}20002")
     paused = await make_broadcast(user_id, template_id, NUMBER_A, f"5{RUN_N}3")
     async with worker_here():
-        for broadcast_id in (later, limited, paused):
+        for broadcast_id in (later, limited):
             await queue.start_broadcast(broadcast_id)
         # Rate-limited: WAITING, retried two minutes later; Resume retries now.
         check("rate limit: backs off as WAITING", await wait_for([limited], "WAITING", 20))
@@ -309,6 +309,8 @@ async def test_schedule_backoff_pause(user_id, template_id, stub) -> None:
               stub.ok.count(f"5{RUN_N}20002") == 1 and sent_once(stub, f"5{RUN_N}2", 5))
 
         # Pause mid-send, as the controller does: the row first, then the signal.
+        # Started only now: a slow machine could finish it during the steps above.
+        await queue.start_broadcast(paused)
         deadline = time.monotonic() + 20
         while not any(p.startswith(f"5{RUN_N}3") for p in stub.ok) and time.monotonic() < deadline:
             await asyncio.sleep(0.01)
