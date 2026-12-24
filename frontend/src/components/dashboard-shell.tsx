@@ -418,7 +418,7 @@ function MobileNav() {
       {[...MENU, ...GENERAL].filter((n) => shown(n.to)).map((n) => {
         const on = n.to === "/dashboard" ? path === "/dashboard" || path === "/dashboard/" : path.startsWith(n.to)
         return (
-          <Link key={n.id} to={n.to} aria-current={on ? "page" : undefined} className={`flex flex-none items-center gap-2 rounded-xl px-3 py-2 text-sm no-underline ${on ? "bg-[var(--op-card)] font-semibold text-[var(--op-ink)]" : "text-[var(--op-muted)]"}`}>
+          <Link key={n.id} to={n.to} activeOptions={{ exact: n.to === "/dashboard" }} className={`flex flex-none items-center gap-2 rounded-xl px-3 py-2 text-sm no-underline ${on ? "bg-[var(--op-card)] font-semibold text-[var(--op-ink)]" : "text-[var(--op-muted)]"}`}>
             <Icon d={n.icon} active={on} />
             {n.label}
           </Link>
