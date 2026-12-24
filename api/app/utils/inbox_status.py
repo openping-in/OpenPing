@@ -32,10 +32,11 @@ def _error(event):
     return error, text
 
 
-def reason(event):
-    """Why a reply failed, as the thread shows it: a label for known Meta codes, else Meta's own words."""
+def reason(event, channel="whatsapp"):
+    """Why a reply failed, as the thread shows it: a label for known WhatsApp codes, else Meta's own words."""
     error, text = _error(event)
-    return ERROR_LABELS.get(error.get("code")) or (text if isinstance(text, str) else None)
+    # The same number means something else on another channel.
+    return (ERROR_LABELS.get(error.get("code")) if channel == "whatsapp" else None) or (text if isinstance(text, str) else None)
 
 
 # Undeliverable or opted out: the same reply fails again. The window and template approval can

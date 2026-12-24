@@ -363,7 +363,7 @@ async def hydrate(session, c, messages, actor=None):
     result = []
     for message in messages:
         content, event, state = message.content, message.status_event, message.status
-        if state == "FAILED" and (why := inbox_status.reason(event)):
+        if state == "FAILED" and (why := inbox_status.reason(event, c.channel)):
             event = {**event, "error": why}
         raw = (content or {}).get("raw") or {}
         quote_id = (raw.get("context") or {}).get("id") or (raw.get("reply_to") or {}).get("mid")
