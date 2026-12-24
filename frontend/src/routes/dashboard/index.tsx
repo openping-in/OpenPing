@@ -1,6 +1,7 @@
 import { Link, createFileRoute } from "@tanstack/react-router"
 import { useEffect, useState } from "react"
 
+import { ChannelIcon } from "@/components/channel-icon"
 import { API } from "@/lib/api"
 import { formatError } from "@/lib/api-error"
 import { totals, week } from "@/lib/overview-stats"
@@ -11,7 +12,7 @@ import type { Broadcast, Counts } from "./broadcasts/-delivery"
 export const Route = createFileRoute("/dashboard/")({ component: Overview })
 
 type Row = Broadcast & { counts: Counts }
-type Chat = { id: string; profile_name: string; phone: string | null; preview?: string | null; unread_count: number; can_reply: boolean; last_activity_at?: string | null }
+type Chat = { id: string; channel: string; profile_name: string; phone: string | null; preview?: string | null; unread_count: number; can_reply: boolean; last_activity_at?: string | null }
 
 // ponytail: totals cover the latest 200 campaigns (the list endpoint's max); add a stats endpoint if accounts outgrow it.
 const LIMIT = 200
@@ -225,7 +226,7 @@ function Overview() {
                     {c.can_reply && <span className="absolute right-0 bottom-0 box-content size-2.5 rounded-full border-2 border-white bg-[#22A04B]" />}
                   </span>
                   <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className={`truncate text-sm ${c.unread_count ? "font-bold" : "font-semibold"}`}>{name}</span>
+                    <span className={`truncate text-sm ${c.unread_count ? "font-bold" : "font-semibold"}`}>{name}{c.channel !== "whatsapp" && <span className="ml-1.5 inline-flex align-[-2px]"><ChannelIcon channel={c.channel} /></span>}</span>
                     <span className="truncate text-xs text-[var(--op-muted)]">{c.preview || (c.phone ? `+${c.phone}` : "")}</span>
                   </span>
                   {c.unread_count > 0 ? (

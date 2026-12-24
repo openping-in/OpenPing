@@ -10,7 +10,7 @@
 </p>
 
 OpenPing is an open-source, self-hostable WhatsApp workspace for managing contacts, building message
-templates, sending broadcasts, and handling conversations in a shared inbox.
+templates, sending broadcasts, and handling conversations in a shared inbox, Instagram DMs included.
 It connects to the WhatsApp Cloud API and tracks message outcomes through
 signed webhooks.
 
@@ -179,6 +179,7 @@ The full development template is [api/.env.example](api/.env.example).
 | `BROADCAST_CONCURRENCY` | Cap in-flight sends; `0` selects automatically |
 | `INBOX_REPLIES_ENABLED` | Enable outbound inbox replies; defaults to `false` |
 | `INBOX_MEDIA_ENABLED` | Enable inbox media; defaults to `false` |
+| `INSTAGRAM_ENABLED` | Connect Instagram accounts in Settings and answer their DMs in the inbox; defaults to `false`. See [Channels](docs/channels.md#instagram) |
 | `DISCORD_TOKEN` | Turn on the Discord bot; empty keeps it off |
 
 Compose supplies container-network URLs for PostgreSQL, RabbitMQ, ClickHouse,
@@ -235,6 +236,7 @@ them at production data.
 | [`api/scripts/`](api/scripts/) | Development utilities, including the local webhook relay |
 | [`frontend/`](frontend/) | App routes, components, stores, and browser utilities |
 | [`docs/broadcast.md`](docs/broadcast.md) | Broadcast behavior and sending flow |
+| [`docs/channels.md`](docs/channels.md) | Contacts, conversations and messages across channels, upgrading to 3.0, and Instagram |
 | [`docs/inbox.md`](docs/inbox.md) | Inbox architecture, storage, and rollout details |
 | [`docs/plugins.md`](docs/plugins.md) | Extending OpenPing from a separate package |
 | [`docker-compose.yml`](docker-compose.yml) | Local services and persistent volumes |

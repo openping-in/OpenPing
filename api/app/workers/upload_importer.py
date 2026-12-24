@@ -52,13 +52,17 @@ async def publish(job: dict) -> None:
 
 async def handle(job: dict) -> None:
     """One batch from the queue."""
-    # Jobs queued before contacts had a WABA carry none: theirs join the WABA when it's claimed.
-    await import_batch(job["upload_id"], job["batch"], job["rows"], job["headers"], job["mapping"], job.get("waba"), job)
+    org_id = job.get("org")
+    if org_id is None:  # queued before contacts belonged to an organization
+        async with AsyncSession(engine) as session:
+            org_id = await hooks.org_of_waba(session, job.get("waba"))
+        job = {**job, "org": org_id}
+    await import_batch(job["upload_id"], job["batch"], job["rows"], job["headers"], job["mapping"], org_id, job)
 
 
 async def import_batch(
     upload_id: str, number: int, rows: list[list[str]], headers: list[str], mapping: dict | None,
-    waba_id: str | None, job: dict | None = None,
+    org_id: str, job: dict | None = None,
 ) -> None:
     async with AsyncSession(engine) as session:
         upload = await UploadRepository(session).get(upload_id)
@@ -75,10 +79,10 @@ async def import_batch(
             await contacts.insert_new(
                 [{k: v for k, v in row.items() if k != "fields"} for row in valid],
                 upload.uploaded_by,
-                waba_id,
+                org_id,
             )
             digits = [phone_digits(row["phone"]) for row in valid]
-            ids = await contacts.ids_by_phone_digits(waba_id, set(digits))
+            ids = await contacts.ids_by_phone_digits(org_id, set(digits))
         if hooks.upload_batch_saved is not None and job is not None:
             await hooks.upload_batch_saved(job, number, valid, ids)
         # First row wins within a batch; across batches, whichever is saved first wins if the queue

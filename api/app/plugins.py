@@ -46,6 +46,14 @@ class OutgoingMessage:
     state: Any = None  # the plugin's own, carried from before_send to send_failed
 
 
+# The one organization of an install without tenants.
+DEFAULT_ORG = "00000000-0000-0000-0000-000000000001"
+
+
+async def _default_org(session, waba_id: str) -> str:
+    return DEFAULT_ORG
+
+
 # Slots, so setting a hook that doesn't exist (a typo, or one a new version removed) stops startup.
 # ponytail: one plugin per hook; chain them if a second plugin ever needs the same one.
 @dataclass(slots=True)
@@ -57,6 +65,17 @@ class Hooks:
     # (session, waba_id) -> a context in which queries see only that WABA's tenant. For work that no
     # request scopes, like an inbound message starting flows.
     waba_scope: Callable[[Any, str], Awaitable[AbstractContextManager]] | None = None
+
+    # The organization a request works in, and the one that owns a WABA (for webhooks and workers, which no
+    # request scopes). Contacts and channel accounts belong to an organization; without tenants there is one.
+    current_org: Callable[[], str] = lambda: DEFAULT_ORG
+    org_of_waba: Callable[[Any, str], Awaitable[str]] = _default_org
+
+    # (session) -> whether the caller's organization may connect Instagram, on top of INSTAGRAM_ENABLED.
+    instagram_allowed: Callable[[Any], Awaitable[bool]] | None = None
+
+    # (request, session) -> the webhook URL to paste into Meta for Instagram, when it isn't PUBLIC_API_URL's.
+    instagram_webhook_url: Callable[[Any, Any], Awaitable[str]] | None = None
 
     # -- WhatsApp connection
     # Whether this task may use the environment's (or development's startup) WABA.
@@ -97,8 +116,15 @@ class Hooks:
     # (session, [(waba_id, phone_number_id, status)]) once a batch of webhooks' events are stored.
     statuses_stored: Callable[..., Awaitable[None]] | None = None
 
+    # -- Moving to one contact per organization (migrations/versions/0002): runs once per database
+    # A query for (waba_id, org_id) rows: who owns each WABA. None: DEFAULT_ORG owns them all.
+    waba_owners: str | None = None
+    # SQL that moves the plugin's rows from merged contacts, listed in contact_merges (merged_id, kept_id),
+    # to the ones kept.
+    contacts_merged: list[str] = field(default_factory=list)
+
     # -- Storage
-    # SQL run at the end of init_db, in its transaction, on every start: use IF NOT EXISTS.
+    # SQL run at the end of init_db, after OpenPing's own revisions, on every start: use IF NOT EXISTS.
     migrations: list[str] = field(default_factory=list)
     # ClickHouse statements run at the end of init_clickhouse, on every start.
     clickhouse_schema: list[str] = field(default_factory=list)

@@ -14,6 +14,7 @@ from app.core.db import engine
 from app.core.settings import settings
 from app.core import whatsapp_client as whatsapp
 from app.models.contacts import Contact
+from tests import workspace
 from tests.broadcasts.test_broadcasts_api import (
     PASSWORD, RUN, USER, VARIABLES, SendStub, cleanup, drain, post_webhook,
     seed, skip_rabbitmq, use_clickhouse, drop_clickhouse, webhook_statuses,
@@ -162,12 +163,13 @@ async def run():
 
                 # Cover mixed outcomes across two chunks with all provider sends mocked.
                 async with AsyncSession(engine) as session:
-                    contacts = [Contact(name=f"Edge person {i}", phone={"country_code": "91", "number": f"7{int(RUN, 16) % 10**5:05d}{i:04d}"}, created_by=owner_id, waba_id=settings.meta_waba_id or None) for i in range(80)]
+                    contacts = [Contact(name=f"Edge person {i}", phone={"country_code": "91", "number": f"7{int(RUN, 16) % 10**5:05d}{i:04d}"}, created_by=owner_id) for i in range(80)]
                     session.add_all(contacts)
                     await session.commit()
                     for contact in contacts:
                         await session.refresh(contact)
                     mixed_contacts = [contact.id for contact in contacts]
+                await workspace.own(engine, owner_id)  # and so these contacts
                 sender._CHUNK = 50  # so 80 contacts are two chunks
                 response = await client.post("/broadcasts", json={
                     "name": "Mixed results across chunks", "template_id": template_id,

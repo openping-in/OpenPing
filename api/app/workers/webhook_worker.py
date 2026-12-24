@@ -49,6 +49,14 @@ async def publish(raw, *, receipt_id=None, received_at=None, waba=None, number=N
     return receipt_id
 
 
+async def publish_for(raw, account_id):
+    """Queue a signed webhook of an account on another channel than WhatsApp."""
+    receipt_id = str(uuid4())
+    await _send({"id": receipt_id, "received_at": utcnow().isoformat(), "digest": hashlib.sha256(raw).hexdigest(),
+                 "body": base64.b64encode(raw).decode(), "account": account_id})
+    return receipt_id
+
+
 async def _send(envelope):
     channel = await get_channel()
     await declare(channel)
@@ -126,6 +134,35 @@ def stopped_marketing(status):
 BATCH = settings.webhook_batch_size
 
 
+async def instagram_events(session, account_id, payload, received_at):
+    """Apply an Instagram webhook, a savepoint per event; False when one is to be tried again."""
+    from app.channels import instagram
+    from app.models.channels import INSTAGRAM, InstagramConnection
+    from app.repositories.channels import ChannelRepository
+    repo, done = ChannelRepository(session), True
+    signer, signed = await repo.get(account_id), await session.get(InstagramConnection, account_id)
+    if signer is None:
+        return True
+    for i, (owner, event) in enumerate(instagram.events(payload)):
+        try:
+            async with session.begin_nested():
+                account = signer
+                if owner != signer.external_id:
+                    # One Meta app's accounts can share a webhook. The signature was checked with the
+                    # first one's app secret, which vouches for another only if that is its app too.
+                    account = await repo.find(INSTAGRAM, owner)
+                    connection = await session.get(InstagramConnection, account.id) if account else None
+                    if connection is None or signed is None or connection.app_secret != signed.app_secret:
+                        raise ValueError("Another account's event")
+                await instagram.handle(session, account, event, received_at)
+        except (ValueError, TypeError, KeyError, AttributeError) as error:
+            logger.warning("Instagram event %s of account %s skipped: %s", i, account_id, str(error)[:200])
+        except Exception:
+            logger.exception("Instagram event %s of account %s failed", i, account_id)
+            done = False
+    return done
+
+
 async def process(envelope):
     """One webhook; raises if any part of it is to be retried."""
     if await process_batch([envelope]):
@@ -149,6 +186,10 @@ async def process_batch(envelopes):
                 payload = json.loads(raw)
             except (ValueError, UnicodeDecodeError):
                 payload = None
+            if envelope.get("account"):
+                if not await instagram_events(session, envelope["account"], payload, received_at):
+                    retry.append(receipt_id)
+                continue
             budget = [service._MAX_COMPONENT_FETCHES]
             # Template fetches below use the credentials of the connection this webhook came in on.
             await resolve(session, waba_id=envelope["waba"] or None, phone_number_id=envelope["number"] or None)

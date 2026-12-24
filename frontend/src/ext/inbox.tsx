@@ -4,11 +4,10 @@ import type { ComponentType, ReactNode } from "react"
 
 import { Soon } from "@/components/op"
 
-export function ContactButton({ phone, className, children }: {
+export function ContactButton({ name, phone, className, children }: {
   contactId: string; name: string; phone: string | null; className: string; children: ReactNode
 }) {
-  if (!phone) return null
-  return <Link to="/dashboard/contacts" search={{ q: phone }} aria-label="View contact" className={className}>{children}</Link>
+  return <Link to="/dashboard/contacts" search={{ q: phone ?? name }} aria-label="View contact" className={className}>{children}</Link>
 }
 
 // Under the contact's details in the side panel.

@@ -18,7 +18,7 @@ from jwt import InvalidTokenError
 
 from app.core.settings import settings
 from app.workers import inbox_sender as sender
-from app.workers.inbox_realtime import notifications, templates_channel
+from app.workers.inbox_realtime import account_channel, notifications, templates_channel
 from app.services import inbox as service
 from app.utils.inbox_media import (
     LIMITS,
@@ -28,7 +28,10 @@ from app.utils.inbox_media import (
     validate_outgoing_image,
     validate_type,
 )
+from app import channels
+from app.models.channels import WHATSAPP
 from app.models.inbox import MediaAsset
+from app.repositories.channels import ChannelRepository
 from app.dependencies import current_user_id
 from app.models.templates import utcnow
 from app.core.whatsapp_connection import active_scope
@@ -39,42 +42,59 @@ AUTH_INTERVAL = 15
 
 
 def cursor_encode(conversation):
-    return base64.urlsafe_b64encode(json.dumps([conversation.waba_id, conversation.phone_number_id,
-        conversation.last_activity_at.isoformat(), conversation.id]).encode()).decode()
+    return base64.urlsafe_b64encode(json.dumps([conversation.last_activity_at.isoformat(), conversation.id]).encode()).decode()
+
+
+def account_json(account):
+    return {"id": account.id, "channel": account.channel, "external_id": account.external_id, "name": account.name,
+            "status": account.status}
 
 
 def conversation_json(c):
-    return {"id": c.id, "contact_id": c.contact_id, "phone": c.phone, "profile_name": c.profile_name,
+    return {"id": c.id, "channel": c.channel, "account": account_json(c.account), "address": c.contact_channel.address,
+            "contact_id": c.contact_id, "phone": c.phone, "profile_name": c.profile_name,
             "last_activity_at": c.last_activity_at, "last_inbound_at": c.last_inbound_at,
-            "unread_count": c.unread_count, "read_seq": c.read_seq, "revision": c.revision,
-            "can_reply": bool(c.phone and c.last_inbound_at and c.last_inbound_at > utcnow() - timedelta(hours=24)),
-            "replies_enabled": settings.inbox_replies_enabled, "media_enabled": settings.inbox_media_enabled,
-            "reactions_enabled": settings.inbox_reactions_enabled}
+            "unread_count": c.unread_count, "read_seq": c.read_seq, "revision": c.revision, **capabilities(c)}
 
 
-def _cursor(cursor, waba, number):
+def capabilities(c):
+    """What the caller can do in this chat: its channel's rules, this install's settings, and whether
+    our account is still connected."""
+    can = channels.rules(c.channel)
+    connected = c.account.status == "active" and (c.channel != WHATSAPP or bool(c.phone))
+    return {"can_reply": connected and bool(c.last_inbound_at and c.last_inbound_at > utcnow() - can.reply_window),
+            "replies_enabled": settings.inbox_replies_enabled and connected,
+            "templates_enabled": can.templates,
+            "media_enabled": settings.inbox_media_enabled and can.send_media,
+            "reactions_enabled": settings.inbox_reactions_enabled if c.channel == WHATSAPP else True,
+            "text_limit": can.text_limit, "text_limit_unit": can.text_limit_unit}
+
+
+def _cursor(cursor):
     try:
-        w, p, timestamp, cid = json.loads(base64.urlsafe_b64decode(cursor))
+        timestamp, cid = json.loads(base64.urlsafe_b64decode(cursor))
         when, cid = datetime.fromisoformat(timestamp), str(UUID(cid))
-        if (w, p) != (waba, number) or not when.tzinfo:
+        if not when.tzinfo:
             raise ValueError()
     except Exception as error:
         raise HTTPException(422, "Invalid conversation cursor") from error
     return when, cid
 
 
-async def conversations(session, q, unread, cursor, limit):
-    waba, number, _ = await active_scope(session)
-    after = _cursor(cursor, waba, number) if cursor else None
-    rows = await service.conversations_page(session, waba, number, q, unread, after, limit)
+async def accounts(session):
+    return {"accounts": [account_json(a) for a in await service.visible_accounts(session)]}
+
+
+async def conversations(session, q, unread, cursor, limit, channel=None, account_id=None):
+    after = _cursor(cursor) if cursor else None
+    # Always limited to the accounts the caller may see; a filter only narrows them.
+    ids = [a.id for a in await service.visible_accounts(session)
+           if channel in (None, a.channel) and account_id in (None, a.id)]
+    rows = await service.conversations_page(session, ids, q, unread, after, limit) if ids else []
     page = rows[:limit]
-    unavailable = False
-    try:
-        previews = await service.previews(waba, number, [c.last_message_id for c in page if c.last_message_id])
-    except Exception:
-        previews, unavailable = {}, True
-    return {"conversations": [{**conversation_json(c), "preview": previews.get(c.last_message_id), "content_unavailable": unavailable} for c in page],
-            "content_unavailable": unavailable, "next_cursor": cursor_encode(page[-1]) if len(rows) > limit else None}
+    previews = await service.previews(session, [c.last_message_id for c in page if c.last_message_id])
+    return {"conversations": [{**conversation_json(c), "preview": previews.get(c.last_message_id)} for c in page],
+            "next_cursor": cursor_encode(page[-1]) if len(rows) > limit else None}
 
 
 async def start_conversation(session, contact_id):
@@ -82,12 +102,12 @@ async def start_conversation(session, contact_id):
 
 
 async def messages(session, request: Request, cid, before_seq, limit):
-    c, keys = await service.messages_page(session, cid, before_seq, limit)
-    page = list(reversed(keys[:limit]))
+    c, rows = await service.messages_page(session, cid, before_seq, limit)
+    page = list(reversed(rows[:limit]))
     actor = current_user_id(request)
     return {"conversation": conversation_json(c), "messages": await service.hydrate(session, c, page, actor),
             "broadcasts": await service.broadcast_messages(session, c, actor),
-            "before_seq": page[0].seq if len(keys) > limit else None, "through_seq": page[-1].seq if page else 0,
+            "before_seq": page[0].seq if len(rows) > limit else None, "through_seq": page[-1].seq if page else 0,
             "revision": c.revision}
 
 
@@ -101,18 +121,26 @@ async def read(session, background: BackgroundTasks, cid, through_seq):
 
 async def send(session, request: Request, cid, body):
     try:
-        key = await sender.stage(session, cid, current_user_id(request), body)
+        message = await sender.stage(session, cid, current_user_id(request), body)
     except (httpx.HTTPError, RuntimeError) as error:
         raise HTTPException(503, "The reply could not be queued. Check the thread before sending again.") from error
-    return {"message_id": key.id, "state": "QUEUED"}
+    return {"message_id": message.id, "state": "QUEUED"}
 
 
-async def upload(session, file: UploadFile, kind: str):
+async def upload(session, file: UploadFile, kind: str, conversation_id: str | None = None):
     if not settings.inbox_media_enabled:
         raise HTTPException(409, "Attachments are not enabled")
-    waba, number, _ = await active_scope(session)
-    if not waba or not number or kind not in LIMITS:
+    # The chat's own account, which is what will send it; without one, the number picked now.
+    if conversation_id is not None:
+        account = (await service.scoped_conversation(session, conversation_id)).account
+        if not channels.rules(account.channel).send_media:
+            raise HTTPException(409, "Files can't be sent on this channel yet")
+    else:
+        waba, number, _ = await active_scope(session)
+        account = await ChannelRepository(session).whatsapp(waba, number) if waba and number else None
+    if account is None or kind not in LIMITS:
         raise HTTPException(422, "Invalid sender or attachment kind")
+    account_id, waba, number = account.id, account.whatsapp.waba_id, account.external_id
     mime = (file.content_type or "").split(";", 1)[0].lower()
     if mime not in MIMES[kind]:
         raise HTTPException(422, "Unsupported MIME type")
@@ -134,7 +162,7 @@ async def upload(session, file: UploadFile, kind: str):
             validate_outgoing_image(temporary, mime)
         await validate_codecs(temporary, kind)
         objects.commit(temporary, asset_id)
-        asset = MediaAsset(id=asset_id, waba_id=waba, phone_number_id=number,
+        asset = MediaAsset(id=asset_id, account_id=account_id, waba_id=waba, phone_number_id=number,
             object_key=asset_id, mime=mime, kind=kind, filename=Path(file.filename or "attachment").name[:256],
             checksum=digest.hexdigest(), size=size, state="READY")
         await service.save_asset(session, asset)
@@ -148,8 +176,7 @@ async def upload(session, file: UploadFile, kind: str):
 
 async def download(session, asset_id: str):
     asset = await service.get_asset(session, asset_id)
-    waba, number, _ = await active_scope(session)
-    if not asset or (asset.waba_id, asset.phone_number_id) != (waba, number):
+    if not await service.visible_asset(session, asset):
         raise HTTPException(404, "Attachment not found")
     if asset.state == "EXPIRED":
         raise HTTPException(410, "Attachment has expired")
@@ -183,8 +210,9 @@ async def live(websocket: WebSocket):
     if not notifications.available:
         await websocket.close(code=1013, reason="Live updates temporarily unavailable")
         return
-    channel = templates_channel(scope[0]) if websocket.query_params.get("events") == "templates" else scope
-    queue = notifications.subscribe(channel)
+    listening = [templates_channel(scope[0])] if websocket.query_params.get("events") == "templates" else \
+        [account_channel(account_id) for account_id in scope[1]]
+    queue = notifications.subscribe(*listening)
     receive = asyncio.create_task(websocket.receive())
     pending = asyncio.create_task(queue.get())
     next_auth = monotonic() + AUTH_INTERVAL
@@ -199,7 +227,9 @@ async def live(websocket: WebSocket):
         while True:
             if monotonic() >= next_auth:
                 if await service.authorized_scope(token) != scope:
-                    raise InvalidTokenError("WhatsApp scope changed")
+                    # An account connected, disconnected or was taken away: reconnect to follow the new set.
+                    await websocket.close(code=1013, reason="Accounts changed")
+                    break
                 if awaiting_pong:
                     await websocket.close(code=1013, reason="Heartbeat timed out")
                     break
@@ -225,7 +255,7 @@ async def live(websocket: WebSocket):
                 await emit(payload)
                 pending = asyncio.create_task(queue.get())
     except InvalidTokenError:
-        await websocket.close(code=4401, reason="Session or WhatsApp connection changed")
+        await websocket.close(code=4401, reason="Session ended")
     except (WebSocketDisconnect, OSError):
         pass
     except TimeoutError:
@@ -236,7 +266,7 @@ async def live(websocket: WebSocket):
         with suppress(Exception):
             await websocket.close(code=1013, reason="Live updates temporarily unavailable")
     finally:
-        notifications.unsubscribe(channel, queue)
+        notifications.unsubscribe(listening, queue)
         receive.cancel()
         pending.cancel()
         await asyncio.gather(receive, pending, return_exceptions=True)

@@ -17,14 +17,17 @@ from app.core.security import decode_access_token
 from app.repositories.contacts import ContactRepository
 from app.services.contacts import ContactService
 from app.core.settings import settings
-from app.repositories import inbox_storage as storage
+from app.models.channels import WHATSAPP, ContactChannel
+from app.models.inbox import Conversation, MediaAsset, Message
 from app.repositories import reports
-from app.models.inbox import Conversation, MediaAsset, MessageKey
+from app.repositories.channels import ChannelRepository
+from app.utils import inbox_status
+from app.utils.inbox_status import storable
 from app.repositories.inbox import InboxRepository
 from app.repositories.sessions import SessionRepository
 from app.repositories.users import UserRepository
 from app.models.templates import utcnow
-from app.core.whatsapp_connection import active_scope, configured, get_connection, uses_environment
+from app.core.whatsapp_connection import active_scope, configured, uses_environment
 
 
 async def inbox_session():
@@ -56,74 +59,126 @@ def provider_time(value, received_at):
     return when if datetime(2000, 1, 1, tzinfo=timezone.utc) <= when <= received_at else None
 
 
-async def contact_for(session, connection, waba, phone, profile_name):
-    actor = connection.connected_by if connection else None
-    if uses_environment():
-        actor = settings.inbox_contact_actor_id
+def _actor(account):
+    """Who a contact made by an inbound message is recorded under."""
+    return settings.inbox_contact_actor_id if account.channel == WHATSAPP and uses_environment() else account.connected_by
+
+
+async def contact_for(session, account, phone, profile_name):
     contact = await ContactService(ContactRepository(session)).get_or_create_by_phone(
-        waba, phone, profile_name or phone, actor)
+        account.org_id, phone, profile_name or phone, _actor(account))
     return contact.id if contact else None
 
 
-async def conversation_for(session, waba, number, identity, profile_name="", *, phone=None):
-    kind = "phone" if phone else "opaque"
-    value = phone or identity
-    if not value or len(value) > 256:
+async def conversation_for(session, account, address, profile_name=""):
+    """This account's chat with a customer's address on its channel, made on their first message."""
+    if not address or len(address) > 256:
         raise ValueError("Missing or invalid sender identity")
-    repo = InboxRepository(session)
-    await repo.lock("identity", waba, number, kind, value)
-    # The ID is derived from the identity, so it is the lookup.
-    cid = stable("conversation", waba, number, kind, value)
-    conversation = await repo.get_conversation(cid)
-    connection = await get_connection(session, phone_number_id=number)
-    if conversation:
-        if phone and conversation.contact_id is None:
-            # First seen while linking was unavailable (e.g. no actor configured).
-            conversation.contact_id = await contact_for(session, connection, waba, phone, profile_name)
-        return conversation
-    contact_id = await contact_for(session, connection, waba, phone, profile_name) if phone else None
-    conversation = Conversation(id=cid, waba_id=waba, phone_number_id=number, contact_id=contact_id,
-                                phone=phone, profile_name=profile_name[:256],
-                                connection_id=connection.id if connection else None)
-    repo.add(conversation)
+    address = storable(address)
+    repo, channels = InboxRepository(session), ChannelRepository(session)
+    # Two of the organization's accounts can meet the same person at once.
+    await repo.lock("identity", account.org_id, account.channel, address)
+    # Instagram's IDs for people mean nothing outside the account they wrote to.
+    scope = None if account.channel == WHATSAPP else account.id
+    theirs = await channels.find_address(account.org_id, account.channel, address, scope)
+    known = theirs is not None
+    theirs = theirs or ContactChannel(org_id=account.org_id, channel=account.channel, address=address, account_id=scope)
+    if not known and theirs.phone is None and account.whatsapp:
+        # A chat from before addresses were kept, whose ID was made from the hidden sender ID.
+        old = await repo.get_conversation(stable("conversation", account.whatsapp.waba_id, account.external_id, "opaque", address))
+        if old is not None and old.account_id == account.id:
+            old.contact_channel.address = address
+            repo.add(old.contact_channel)
+            return old
+    if theirs.phone and theirs.contact_id is None:
+        theirs.contact_id = await contact_for(session, account, theirs.phone, profile_name)
+    repo.add(theirs)
     await repo.flush()
+    conversation = await repo.between(account.id, theirs.id)
+    if conversation is None:
+        conversation = Conversation(account_id=account.id, contact_channel_id=theirs.id, profile_name=storable(profile_name)[:256])
+        conversation.account, conversation.contact_channel = account, theirs
+        repo.add(conversation)
+        await repo.flush()
     return conversation
 
 
+async def visible_accounts(session):
+    return await ChannelRepository(session).visible()
+
+
 async def scoped_conversation(session, cid, *, for_update=False):
-    waba, number, _ = await active_scope(session)
-    conversation = await InboxRepository(session).find_scoped_conversation(cid, waba, number, for_update=for_update)
+    accounts = [a.id for a in await visible_accounts(session)]
+    conversation = await InboxRepository(session).find_visible(cid, accounts, for_update=for_update)
     if not conversation:
         raise HTTPException(404, "Conversation not found")
     return conversation
 
 
-async def changed(session, conversation, kind, message_id=None):
+async def changed(session, conversation):
     repo = InboxRepository(session)
     await repo.flush()
     set_committed_value(conversation, "revision", await repo.bump_revision(conversation.id))
-    await repo.notify(conversation.waba_id, conversation.phone_number_id)
+    await repo.notify(conversation.account_id)
 
 
-async def project(session, key, *, incoming_at=None):
+async def show(session, message, *, incoming_at=None):
+    """Put a message at the end of its thread."""
     repo = InboxRepository(session)
-    conversation = await repo.lock_conversation(key.conversation_id, reload=True)
-    await repo.refresh(key)
-    if key.projected or key.expired:
-        return
+    conversation = await repo.lock_conversation(message.conversation_id, reload=True)
     conversation.next_seq += 1
-    key.seq, key.projected = conversation.next_seq, True
-    conversation.last_message_id = key.id
+    message.seq = conversation.next_seq
+    conversation.last_message_id = message.id
     conversation.last_activity_at = utcnow()
-    if key.direction == "IN":
+    if message.direction == "IN":
         conversation.unread_count += 1
         if incoming_at and (conversation.last_inbound_at is None or incoming_at > conversation.last_inbound_at):
             conversation.last_inbound_at = incoming_at
-    repo.add(key)
-    await changed(session, conversation, "message", key.id)
+    repo.add(message)
+    await changed(session, conversation)
+
+
+async def receive(session, account, *, address, provider_message_id, content, received_at, provider_at=None,
+                  profile_name="", opens_window=True, media=None):
+    """Store one inbound message, whatever its channel; the same one twice changes nothing.
+    `media` is the MediaAsset fields of a file it carries."""
+    repo = InboxRepository(session)
+    await repo.lock("message", account.id, provider_message_id)
+    message = await repo.find_message(account.id, provider_message_id)
+    if message:
+        return message
+    conversation = await conversation_for(session, account, address, profile_name)
+    message = Message(id=stable("inbound", account.id, provider_message_id), conversation_id=conversation.id, account_id=account.id,
+                      provider_message_id=provider_message_id, direction="IN", created_at=received_at, provider_at=provider_at)
+    # Do not resurrect expired data from an old replay.
+    if message.created_at < retention_cutoff():
+        message.expired = True
+        repo.add(message)
+        return message
+    content = storable(content)
+    if media:
+        content["asset_id"] = asset_id = stable("asset", message.id)
+        repo.add(MediaAsset(id=asset_id, account_id=account.id, message_id=message.id, object_key=asset_id, **storable(media)))
+    message.content = content
+    repo.add(message)
+    await repo.flush()
+    await show(session, message, incoming_at=provider_at if opens_window else None)
+    return message
+
+
+async def react(session, conversation, target_id, reaction, at):
+    """Show a customer's reaction on the message it is for; the latest one wins."""
+    repo = InboxRepository(session)
+    found = await repo.find_message(conversation.account_id, target_id, conversation_id=conversation.id)
+    target = found and await repo.get_message(found.id, for_update=True)
+    if target and not target.expired and (target.reaction_at is None or at >= target.reaction_at):
+        target.reaction, target.reaction_at = storable(reaction), at
+        repo.add(target)
+        await changed(session, conversation)
 
 
 async def inbound(session, waba, number, value, message, received_at):
+    """One WhatsApp message from a webhook."""
     kind = message.get("type", "unknown")
     if kind in MEDIA_TYPES | {"text", "button", "interactive", "location", "reaction", "system", "order"} and not isinstance(message.get(kind), dict):
         raise ValueError("Malformed message content")
@@ -135,47 +190,29 @@ async def inbound(session, waba, number, value, message, received_at):
         # Every tap on a poll comes as a message without the choice: noise, so not kept.
         return None
     # Opaque identifiers stay byte-for-byte; only a complete phone is a phone.
-    phone = identity.lstrip("+") if re.fullmatch(r"\+?[0-9]{7,15}", identity) else None
+    address = identity.lstrip("+") if re.fullmatch(r"\+?[0-9]{7,15}", identity) else identity
     profile = next((c.get("profile", {}).get("name", "") for c in (value.get("contacts") if isinstance(value.get("contacts"), list) else [])
                     if isinstance(c, dict) and c.get("wa_id") == identity and isinstance(c.get("profile"), dict)), "")
-    repo = InboxRepository(session)
-    await repo.lock("message", waba, number, wamid)
-    key = await repo.find_key(waba, number, wamid)
-    if key and (key.projected or key.expired):
-        return key
-    if key is None:
-        conversation = await conversation_for(session, waba, number, identity, str(profile), phone=phone)
-        key = MessageKey(id=stable("inbound", waba, number, wamid), conversation_id=conversation.id,
-                         waba_id=waba, phone_number_id=number, wamid=wamid, direction="IN",
-                         created_at=received_at, provider_at=provider_time(message.get("timestamp"), received_at))
-        repo.add(key)
-        await repo.flush()
-    # Do not resurrect expired data from an old archive replay.
-    if key.created_at < retention_cutoff():
-        key.expired = True
-        repo.add(key)
-        return key
-    kind = message.get("type", "unknown")
-    payload = {"type": kind, "raw": message, "text": summary(message)}
-    if kind in MEDIA_TYPES and isinstance(message.get(kind), dict) and message[kind].get("id"):
+    media = None
+    if kind in MEDIA_TYPES and message[kind].get("id"):
         meta = message[kind]
-        asset_id = stable("asset", key.id)
-        payload["asset_id"] = asset_id
-        if not await repo.get_asset(asset_id):
-            repo.add(MediaAsset(id=asset_id, waba_id=waba, phone_number_id=number, message_id=key.id,
-                provider_id=str(meta["id"]), object_key=asset_id, mime=str(meta.get("mime_type", "")),
-                kind=kind, filename=str(meta.get("filename", "attachment"))[:256],
-                checksum=str(meta["sha256"]) if meta.get("sha256") else None))
-    await storage.content(key, payload)
-    await project(session, key, incoming_at=key.provider_at if kind not in {"system", "reaction", "unknown", "unsupported"} else None)
-    if kind == "reaction":
-        target = await repo.find_key(waba, number, message["reaction"].get("message_id"),
-                                     conversation_id=key.conversation_id)
-        if target and not target.expired:
-            await storage.event(target, stable("reaction", key.id), {"kind": "reaction", "emoji": message["reaction"].get("emoji", ""), "sender": identity}, created_at=received_at)
-            conversation = await repo.get_conversation(key.conversation_id)
-            await changed(session, conversation, "reaction", target.id)
-    return key
+        media = {"waba_id": waba, "phone_number_id": number, "provider_id": str(meta["id"]), "mime": str(meta.get("mime_type", "")),
+                 "kind": kind, "filename": str(meta.get("filename", "attachment"))[:256],
+                 "checksum": str(meta["sha256"]) if meta.get("sha256") else None}
+    account = await ChannelRepository(session).whatsapp(waba, number)
+    repo = InboxRepository(session)
+    await repo.lock("message", account.id, wamid)
+    seen = await repo.find_message(account.id, wamid)
+    if seen:
+        return seen
+    stored = await receive(
+        session, account, address=address, provider_message_id=wamid, content={"type": kind, "raw": message, "text": summary(message)},
+        received_at=received_at, provider_at=provider_time(message.get("timestamp"), received_at), profile_name=str(profile),
+        opens_window=kind not in {"system", "reaction", "unknown", "unsupported"}, media=media)
+    if kind == "reaction" and not stored.expired:
+        await react(session, await repo.get_conversation(stored.conversation_id), message["reaction"].get("message_id"),
+                    {"kind": "reaction", "emoji": message["reaction"].get("emoji", ""), "sender": identity}, received_at)
+    return stored
 
 
 def summary(message):
@@ -246,8 +283,8 @@ async def queue_sent(session, number, phone, mid, kind, content):
     if number != active or not re.fullmatch(r"[0-9]{7,15}", phone):
         return None
     repo = InboxRepository(session)
-    key = await repo.get_key(mid)
-    if key is None:
+    message = await repo.get_message(mid)
+    if message is None:
         stored = None
         if kind == "template":
             from app.repositories.templates import TemplateRepository
@@ -256,40 +293,43 @@ async def queue_sent(session, number, phone, mid, kind, content):
         snapshot = sent_snapshot(kind, content, stored)
         if sent_media(kind, content)[0] and snapshot.get("parts"):
             snapshot["parts"]["header"] = ""  # the picture shows instead of "[image]"
-        conversation = await conversation_for(session, waba, number, phone, phone=phone)
-        key = MessageKey(id=mid, conversation_id=conversation.id, waba_id=waba, phone_number_id=number, direction="OUT")
-        await storage.content(key, snapshot)
-        await storage.event(key, stable("queued", mid), {"status": "QUEUED"})
-        repo.add(key)
+        account = await ChannelRepository(session).whatsapp(waba, number)
+        conversation = await conversation_for(session, account, phone)
+        message = Message(id=mid, conversation_id=conversation.id, account_id=account.id, direction="OUT",
+                          status="QUEUED", status_event={"status": "QUEUED"})
+        message.content = storable(snapshot)
+        repo.add(message)
         await repo.flush()
-        await project(session, key)
+        await show(session, message)
         # Before the commit, so a queued message is always one the abandoned-send sweep can settle.
-        await pending.flow_sending(mid, key.created_at)
+        await pending.flow_sending(mid, message.created_at)
         await repo.commit()
-    return f"inbox:v1:{key.conversation_id}:{key.id}"
+    return f"inbox:v1:{message.conversation_id}:{message.id}"
 
 
 async def settle_sent(session, mid, status, *, wamid=None, kind=None, content=None, error=None, response=None):
     """Record how a queue_sent message's send ended: ACCEPTED with its Meta ID, FAILED or UNKNOWN."""
     repo = InboxRepository(session)
-    key = await repo.get_key(mid)
-    if key is None or key.expired:
+    message = await repo.get_message(mid)
+    if message is None or message.expired:
         await pending.flow_done(mid)
         return
-    await storage.event(key, stable("outcome", mid), {"status": status, **({"response": response} if response else {}),
-                                                      **({"error": error} if error else {})})
+    conversation = await repo.lock_conversation(message.conversation_id)
+    message = await repo.get_message(mid, for_update=True)
+    inbox_status.advance(message, storable({"status": status, **({"response": response} if response else {}),
+                                            **({"error": error} if error else {})}))
     if wamid:
-        key.wamid = wamid  # an early status may already have set it, to the same ID
-        repo.add(key)
+        message.provider_message_id = wamid  # an early status may already have set it, to the same ID
+    repo.add(message)
     media_kind, media = sent_media(kind, content) if kind else (None, None)
     asset_id = stable("asset", mid)
     if media_kind and not await repo.get_asset(asset_id):
         # Fetched back from Meta by the download worker, like a received file.
-        repo.add(MediaAsset(id=asset_id, waba_id=key.waba_id, phone_number_id=key.phone_number_id, message_id=key.id,
+        repo.add(MediaAsset(id=asset_id, account_id=message.account_id, waba_id=conversation.waba_id,
+                            phone_number_id=conversation.phone_number_id, message_id=message.id,
                             provider_id=str(media["id"]), object_key=asset_id, mime="", kind=media_kind,
                             filename=str(media.get("filename", "attachment"))[:256]))
-    conversation = await repo.lock_conversation(key.conversation_id)
-    await changed(session, conversation, "status", key.id)
+    await changed(session, conversation)
     await repo.commit()
     await pending.flow_done(mid)
 
@@ -313,60 +353,53 @@ def media_json(a):
     return {"id": a.id, "state": a.state, "kind": a.kind, "mime": a.mime, "filename": a.filename, "size": a.size}
 
 
-async def hydrate(session, c, keys, actor=None):
+async def hydrate(session, c, messages, actor=None):
     repo = InboxRepository(session)
-    try:
-        bodies = await storage.contents(c, [k.id for k in keys if not k.expired])
-        # Errors are content too; retain only one summary per message in this bounded response.
-        event_map, reactions = await storage.events(c, [k.id for k in keys])
-        resent = await storage.resent(repo, c, [k.id for k in keys if k.direction == "OUT"])
-    except Exception as error:
-        raise HTTPException(503, "Message history is temporarily unavailable") from error
-    # A reply's state is its strongest event; nothing about it stays in PostgreSQL.
-    states = {k.id: storage.status(event_map.get(k.id)) for k in keys if k.direction == "OUT"}
-    refs = {body.get("asset_id") for body in bodies.values() if body.get("asset_id")}
-    assets = await repo.assets_for(c.waba_id, c.phone_number_id, [k.id for k in keys], refs) if keys else []
+    resent = await repo.resent([m.id for m in messages if m.direction == "OUT"])
+    refs = {m.payload["asset_id"] for m in messages if m.payload and m.payload.get("asset_id")}
+    assets = await repo.assets_for(c.account_id, [m.id for m in messages], refs) if messages else []
     media = {a.message_id: media_json(a) for a in assets}
-    by_id = {a.id: a for a in assets}
-    for mid, body in bodies.items():
-        if body.get("asset_id") in by_id:
-            media[mid] = media_json(by_id[body["asset_id"]])
+    by_id = {a.id: media_json(a) for a in assets}
     result = []
-    for key in keys:
-        content = bodies.get(key.id)
-        event = event_map.get(key.id)
-        if states.get(key.id) == "FAILED" and (why := storage.reason(event)):
+    for message in messages:
+        content, event, state = message.content, message.status_event, message.status
+        if state == "FAILED" and (why := inbox_status.reason(event, c.channel)):
             event = {**event, "error": why}
-        quote = None
-        quote_id = ((content or {}).get("raw", {}).get("context") or {}).get("id")
-        if quote_id:
-            quote = {"wamid": quote_id, "text": "Original message is unavailable"}
-            original = await repo.find_key(c.waba_id, c.phone_number_id, quote_id, conversation_id=c.id, projected=True)
-            if original and not original.expired:
-                snapshot = (await storage.contents(c, [original.id])).get(original.id)
-                if snapshot:
-                    quote["text"] = snapshot.get("text", "Original message")
-            elif actor:
-                # A quoted broadcast: its send recorded the Meta ID and the text actually sent.
-                try:
-                    sent = await clickhouse.execute(
-                        "SELECT broadcast_id, anyIf(text, text IS NOT NULL) AS text FROM message_events "
-                        "WHERE message_id = {m:String} AND phone_number_id = {p:String} AND broadcast_id != '' "
-                        "GROUP BY broadcast_id LIMIT 1 FORMAT JSONEachRow", params={"m": quote_id, "p": c.phone_number_id})
-                except (httpx.HTTPError, RuntimeError):
-                    sent = ""  # The thread still loads; the quote keeps the generic label.
-                found = json.loads(sent) if sent.strip() else None
-                broadcast = found and await repo.broadcast(found["broadcast_id"])
-                if broadcast and broadcast.owner_id == actor and broadcast.waba_id == c.waba_id:
-                    quote["text"] = f"Broadcast {broadcast.name}: {found['text']}" if found["text"] \
-                        else f"Reply to broadcast: {broadcast.name}. Original sent text is unavailable."
-        result.append({"id": key.id, "seq": key.seq, "direction": key.direction, "wamid": key.wamid,
-            "created_at": key.created_at, "provider_at": key.provider_at,
+        raw = (content or {}).get("raw") or {}
+        quote_id = (raw.get("context") or {}).get("id") or (raw.get("reply_to") or {}).get("mid")
+        result.append({"id": message.id, "seq": message.seq, "direction": message.direction,
+            "wamid": message.provider_message_id, "provider_message_id": message.provider_message_id,
+            "created_at": message.created_at, "provider_at": message.provider_at,
             "content": content or {"type": "expired", "text": "Message content has expired or is unavailable"},
-            "state": states.get(key.id), "event": event,
-            "resent": key.id in resent, "resendable": bool(content and content.get("request")) and key.id not in resent
-                and (states.get(key.id) == "UNKNOWN" or states.get(key.id) == "FAILED" and storage.resendable(event)), "reaction": reactions.get(key.id), "media": media.get(key.id), "quote": quote})
+            "state": state, "event": event, "resent": message.id in resent,
+            "resendable": bool(content and content.get("request")) and message.id not in resent
+                and (state == "UNKNOWN" or state == "FAILED" and inbox_status.resendable(event)),
+            "reaction": message.reaction, "media": None if message.type == "deleted" else by_id.get((content or {}).get("asset_id")) or media.get(message.id),
+            "quote": await _quote(repo, c, quote_id, actor) if quote_id else None})
     return result
+
+
+async def _quote(repo, c, quote_id, actor):
+    quote = {"wamid": quote_id, "text": "Original message is unavailable"}
+    original = await repo.find_message(c.account_id, quote_id, conversation_id=c.id, shown=True)
+    if original:
+        if original.content:
+            quote["text"] = original.text
+    elif actor and c.phone_number_id:
+        # A quoted broadcast: its send recorded the Meta ID and the text actually sent.
+        try:
+            sent = await clickhouse.execute(
+                "SELECT broadcast_id, anyIf(text, text IS NOT NULL) AS text FROM message_events "
+                "WHERE message_id = {m:String} AND phone_number_id = {p:String} AND broadcast_id != '' "
+                "GROUP BY broadcast_id LIMIT 1 FORMAT JSONEachRow", params={"m": quote_id, "p": c.phone_number_id})
+        except (httpx.HTTPError, RuntimeError):
+            sent = ""  # The thread still loads; the quote keeps the generic label.
+        found = json.loads(sent) if sent.strip() else None
+        broadcast = found and await repo.broadcast(found["broadcast_id"])
+        if broadcast and broadcast.owner_id == actor and broadcast.waba_id == c.waba_id:
+            quote["text"] = f"Broadcast {broadcast.name}: {found['text']}" if found["text"] \
+                else f"Reply to broadcast: {broadcast.name}. Original sent text is unavailable."
+    return quote
 
 
 # ponytail: the newest broadcasts on this number, then the newest messages in them; widen both if
@@ -376,7 +409,7 @@ _BROADCAST_SENT = f"""
     SELECT broadcast_id, argMaxIf(text, event_ts, isNotNull(text)) AS sent_text,
            minIf(event_ts, isNotNull(text)) AS sent_at, max({clickhouse.STATE}) AS state
     FROM message_events
-    WHERE broadcast_id IN {{ids:Array(String)}} AND contact_id = {{contact:String}}
+    WHERE broadcast_id IN {{ids:Array(String)}} AND contact_id IN {{contacts:Array(String)}}
     GROUP BY broadcast_id HAVING countIf(isNotNull(text)) > 0
     ORDER BY sent_at DESC LIMIT {_BROADCAST_MESSAGES}
     FORMAT JSONEachRow
@@ -387,14 +420,15 @@ async def broadcast_messages(session, c, actor) -> list[dict]:
     """Broadcast templates sent to this conversation's contact, with the exact text sent. Only
     sends since the text was recorded have it. Like quoted replies, a campaign's name is shown to
     its owner only."""
-    if c.contact_id is None:
+    if c.contact_id is None or c.phone_number_id is None:
         return []
     repo = InboxRepository(session)
     campaigns = {b_id: rest for b_id, *rest in await repo.recent_broadcasts(c.waba_id, c.phone_number_id, _BROADCAST_SCAN)}
     if not campaigns:
         return []
     try:
-        rows = await clickhouse.execute(_BROADCAST_SENT, params={"ids": reports._ids(campaigns), "contact": c.contact_id})
+        rows = await clickhouse.execute(_BROADCAST_SENT, params={"ids": reports._ids(campaigns), "contacts": reports._ids(
+            await ContactRepository(session).merged_ids(c.contact_id))})
     except (httpx.HTTPError, RuntimeError) as error:
         raise HTTPException(503, "Message history is temporarily unavailable") from error
     from app.utils.message_payload import MEDIA_FORMATS
@@ -409,7 +443,7 @@ async def broadcast_messages(session, c, actor) -> list[dict]:
             asset_id = stable("asset", "broadcast", row["broadcast_id"])
             asset = await repo.get_asset(asset_id)
             if asset is None:
-                asset = MediaAsset(id=asset_id, waba_id=c.waba_id, phone_number_id=c.phone_number_id, provider_id=media_id,
+                asset = MediaAsset(id=asset_id, account_id=c.account_id, waba_id=c.waba_id, phone_number_id=c.phone_number_id, provider_id=media_id,
                                    object_key=asset_id, mime="", kind=kind,
                                    filename=(filename or "attachment")[:256])
                 await repo.add_asset_once(asset)
@@ -433,34 +467,40 @@ async def broadcast_messages(session, c, actor) -> list[dict]:
     return result
 
 
-async def conversations_page(session, waba, number, q, unread, after, limit):
+async def conversations_page(session, account_ids, q, unread, after, limit):
     """limit + 1 rows when there's another page."""
-    return await InboxRepository(session).conversations_page(waba, number, q, unread, after, limit)
+    return await InboxRepository(session).conversations_page(account_ids, q, unread, after, limit)
 
 
-async def previews(waba, number, message_ids):
-    return await storage.previews(waba, number, message_ids)
+async def previews(session, message_ids):
+    return await InboxRepository(session).previews(message_ids)
 
 
 async def start_conversation(session, contact_id):
     contact = await ContactService(ContactRepository(session)).get(contact_id)
-    if not contact or not contact.phone_digits:
+    if not contact:
         raise HTTPException(404, "Contact not found")
-    waba, number, _ = await active_scope(session)
+    if not contact.phone_digits:
+        # Nobody can be written to first without a number: only a chat they started can be opened.
+        started = await InboxRepository(session).latest_with(contact.id, [a.id for a in await visible_accounts(session)])
+        if started is None:
+            raise HTTPException(409, "This contact has no phone number")
+        return started
+    waba, number, connection = await active_scope(session)
     if not configured(sending=True):
         raise HTTPException(409, "Connect WhatsApp first")
-    c = await conversation_for(session, waba, number, contact.phone_digits, contact.name, phone=contact.phone_digits)
-    await changed(session, c, "conversation")
+    account = await ChannelRepository(session).whatsapp(waba, number)
+    c = await conversation_for(session, account, contact.phone_digits, contact.name)
+    await changed(session, c)
     repo = InboxRepository(session)
     await repo.commit()
-    await repo.refresh(c)
-    return c
+    return await repo.get_conversation(c.id)
 
 
 async def messages_page(session, cid, before_seq, limit):
-    """(conversation, keys newest first, limit + 1 when there are older ones)."""
+    """(conversation, messages newest first, limit + 1 when there are older ones)."""
     c = await scoped_conversation(session, cid)
-    return c, await InboxRepository(session).keys_page(cid, before_seq, limit)
+    return c, await InboxRepository(session).messages_page(cid, before_seq, limit)
 
 
 async def mark_read(session, cid, through_seq):
@@ -472,9 +512,8 @@ async def mark_read(session, cid, through_seq):
     repo = InboxRepository(session)
     c.read_seq = through
     c.unread_count = await repo.count_unread_after(cid, through)
-    await changed(session, c, "read")
+    await changed(session, c)
     await repo.commit()
-    await repo.refresh(c)
     return c, True
 
 
@@ -488,31 +527,33 @@ async def get_asset(session, asset_id):
     return await InboxRepository(session).get_asset(asset_id)
 
 
+async def visible_asset(session, asset):
+    """Whether the caller may see this file: it belongs to one of their accounts."""
+    return bool(asset) and asset.account_id in {a.id for a in await visible_accounts(session)}
+
+
 async def retry_download(session, asset_id):
     repo = InboxRepository(session)
     asset = await repo.lock_asset(asset_id)
-    waba, number, _ = await active_scope(session)
-    if not asset or (asset.waba_id, asset.phone_number_id) != (waba, number):
+    if not await visible_asset(session, asset):
         raise HTTPException(404, "Attachment not found")
-    if asset.state != "FAILED" or not asset.provider_id:
+    if asset.state != "FAILED" or not (asset.provider_id or asset.provider_url):
         raise HTTPException(409, "Only failed incoming downloads can be retried")
     asset.state, asset.attempts, asset.due_at = "PENDING", 0, utcnow()
     repo.add(asset)
     if asset.message_id:
-        key = await repo.get_key(asset.message_id)
-        c = await repo.lock_conversation(key.conversation_id)
-        await changed(session, c, "media", key.id)
+        message = await repo.get_message(asset.message_id)
+        await changed(session, await repo.lock_conversation(message.conversation_id))
     await repo.commit()
 
 
 async def authorized_scope(token):
+    """(the working WABA, the accounts this session may see), for live updates."""
     user_id, session_id = decode_access_token(token)
     async with AsyncSession(engine) as session:
         if not await UserRepository(session).get(user_id):
             raise InvalidTokenError("Account no longer exists")
         if not await SessionRepository(session).get(session_id, user_id):
             raise InvalidTokenError("Signed out")
-        waba, number, _ = await active_scope(session)
-        if not waba or not number:
-            raise InvalidTokenError("WhatsApp is not connected")
-        return waba, number
+        waba, _, _ = await active_scope(session)
+        return waba, frozenset(a.id for a in await visible_accounts(session))

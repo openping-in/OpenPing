@@ -7,11 +7,14 @@ license = "Apache-2.0"
 requires-python = ">=3.12"
 dependencies = [
     "aio-pika>=9.5",
+    "alembic>=1.20.1",
     "asyncpg>=0.30.0",
     "bcrypt>=5.0.0",
     "cryptography>=50.0.2",
     "fastapi>=0.138.0",
     "httpx>=0.28.0",
+    # Not on PyPI yet: its repository at a fixed commit. Then: "openping-instagram>=0.1.0".
+    "openping-instagram @ https://github.com/openping-in/OpenPing-Instagram-SDK/archive/cc0beb57c5441de0bce41b97d6a9ac3d469efbaf.tar.gz#subdirectory=python",
     "openping-whatsapp>=0.2.1",
     "openpyxl>=3.1.5",
     "pillow>=11.3",
@@ -30,6 +33,9 @@ dependencies = [
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.metadata]
+allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["app"]

@@ -29,8 +29,8 @@ from app.core.db import engine, init_db
 from app.core.settings import settings
 from app.core import inbox_pending as pending
 from app.workers import inbox_sender as sender, inbox_worker as jobs
-from app.repositories import inbox_storage as storage
-from app.models.inbox import Conversation, MediaAsset, MessageKey
+from app.models.channels import ContactChannel
+from app.models.inbox import Conversation, MediaAsset, Message
 from app.models.templates import utcnow
 from app.workers import webhook_worker as ingress
 from app.core import whatsapp_client as whatsapp
@@ -106,9 +106,7 @@ async def run():
 
     async def state(mid):
         async with AsyncSession(engine) as session:
-            key = await session.get(MessageKey, mid)
-            c = await session.get(Conversation, key.conversation_id)
-        return storage.status((await storage.events(c, [mid]))[0].get(mid))
+            return (await session.get(Message, mid)).status
 
     async def dispatch(_mid=None):
         """The number's RabbitMQ reply job, run inline: sends every waiting reply."""
@@ -116,7 +114,7 @@ async def run():
 
     async def keys_in(cid):
         async with AsyncSession(engine) as session:
-            return len((await session.exec(select(MessageKey.id).where(MessageKey.conversation_id == cid))).all())
+            return len((await session.exec(select(Message.id).where(Message.conversation_id == cid))).all())
 
     send_calls = []
     async def meta_send(body, **kwargs):
@@ -178,40 +176,40 @@ async def run():
                 bad = message("wamid.malformed", text="bad shape")
                 await process(payload(bad, message("wamid.neighbor", body="Valid neighbor")))
                 async with AsyncSession(engine) as session:
-                    keys = (await session.exec(select(MessageKey.wamid).where(MessageKey.wamid.in_(["wamid.malformed", "wamid.neighbor"])))).all()
+                    keys = (await session.exec(select(Message.provider_message_id).where(Message.provider_message_id.in_(["wamid.malformed", "wamid.neighbor"])))).all()
                     check("malformed element is skipped while its neighbor commits", keys == ["wamid.neighbor"])
                 opaque = await process(payload(message("wamid.opaque", phone="bsuid:abc-123")))
                 async with AsyncSession(engine) as session:
-                    key = (await session.exec(select(MessageKey).where(MessageKey.wamid == "wamid.opaque"))).one()
+                    key = (await session.exec(select(Message).where(Message.provider_message_id == "wamid.opaque"))).one()
                     c = await session.get(Conversation, key.conversation_id)
                     check("phone-less messages retain opaque identity without a contact", c.phone is None and c.contact_id is None)
                 future_phone = "15556667777"
                 await process(payload(message("wamid.future", phone=future_phone, timestamp=int((utcnow() + timedelta(days=2)).timestamp()))))
                 async with AsyncSession(engine) as session:
-                    c = (await session.exec(select(Conversation).where(Conversation.phone == future_phone))).one()
+                    c = (await session.exec(select(Conversation).join(ContactChannel, ContactChannel.id == Conversation.contact_channel_id).where(ContactChannel.address == future_phone))).one()
                     check("future provider time does not open a reply window", c.last_inbound_at is None)
                     from app.models.contacts import Contact
                     contact = await session.get(Contact, c.contact_id)
                     check("new contact is created with connection actor provenance", contact.created_by == actor and contact.phone_digits == future_phone)
                     contact_id = contact.id
-                    c.contact_id = None  # as if first seen before contact linking was configured
+                    c.contact_channel.contact_id = None  # as if first seen before contact linking was configured
                     session.add(c)
                     await session.commit()
                 await process(payload(message("wamid.future-again", phone=future_phone)))
                 async with AsyncSession(engine) as session:
-                    relinked = (await session.exec(select(Conversation).where(Conversation.phone == future_phone))).one()
+                    relinked = (await session.exec(select(Conversation).join(ContactChannel, ContactChannel.id == Conversation.contact_channel_id).where(ContactChannel.address == future_phone))).one()
                     check("an unlinked conversation links its contact on the next inbound", relinked.contact_id == contact_id)
                 await process(payload(message("wamid.foreign"), waba="foreign-waba"))
                 async with AsyncSession(engine) as session:
-                    check("foreign WABA payload is skipped", not (await session.exec(select(MessageKey).where(MessageKey.wamid == "wamid.foreign"))).first())
+                    check("foreign WABA payload is skipped", not (await session.exec(select(Message).where(Message.provider_message_id == "wamid.foreign"))).first())
                 body = {"type": "text", "text": "Reply once"}
                 mid = (await client.post(f"/inbox/conversations/{cid}/messages", json=body)).json()["message_id"]
                 await asyncio.gather(dispatch(mid), dispatch(mid))
                 check("concurrent dispatch makes one provider call", len(send_calls) == 1)
                 check("early READ survives a later acceptance response", await state(mid) == "READ")
                 async with AsyncSession(engine) as session:
-                    keyrow = await session.get(MessageKey, mid)
-                    wamid = keyrow.wamid
+                    keyrow = await session.get(Message, mid)
+                    wamid = keyrow.provider_message_id
                 await process(payload(statuses=[{"id": wamid, "status": "sent", "timestamp": "1"}]))
                 check("late SENT never regresses READ", await state(mid) == "READ")
                 changes = (await client.get(f"/inbox/conversations/{cid}/messages")).json()
@@ -238,7 +236,7 @@ async def run():
                 check("an old five-part callback still updates its reply", await state(legacy) == "DELIVERED")
                 # A reply whose content can't be stored is not created at all.
                 before_keys = await keys_in(cid)
-                with patch.object(storage, "content", side_effect=httpx.ConnectError("CH down")):
+                with patch.object(sender, "show", side_effect=httpx.ConnectError("store down")):
                     lost = await client.post(f"/inbox/conversations/{cid}/messages", json={"type": "text", "text": "Lost"})
                 check("a reply whose content can't be stored is 503 and leaves nothing behind", lost.status_code == 503 and await keys_in(cid) == before_keys)
                 # Redis down when queuing: the reply shows FAILED instead of waiting forever.
@@ -250,7 +248,7 @@ async def run():
                 # A dependency down before the Meta call leaves the reply waiting for the next job.
                 response = await client.post(f"/inbox/conversations/{cid}/messages", json={"type": "text", "text": "Retried"})
                 retried = response.json()["message_id"]
-                with patch.object(storage, "contents", side_effect=httpx.ConnectError("CH down")):
+                with patch.object(sender, "validate", side_effect=httpx.ConnectError("dependency down")):
                     await dispatch(retried)
                 check("a reply not yet sent stays waiting in Redis", await state(retried) == "QUEUED" and await pending.waiting(settings.meta_phone_number_id) == 1)
                 publish_job.reset_mock()
@@ -341,7 +339,7 @@ async def run():
                 incoming_media = message("wamid.incoming-media", type="document", document={"id": "provider-document", "mime_type": "application/pdf", "sha256": pdf_hash, "filename": "received.pdf"})
                 await process(payload(incoming_media))
                 async with AsyncSession(engine) as session:
-                    media_key = (await session.exec(select(MessageKey).where(MessageKey.wamid == "wamid.incoming-media"))).one()
+                    media_key = (await session.exec(select(Message).where(Message.provider_message_id == "wamid.incoming-media"))).one()
                     incoming_asset = (await session.exec(select(MediaAsset).where(MediaAsset.message_id == media_key.id))).one()
                     incoming_aid = incoming_asset.id
                 original_client = httpx.AsyncClient
@@ -359,7 +357,7 @@ async def run():
                      patch("httpx.AsyncClient", side_effect=lambda **kwargs: original_client(transport=transport, **kwargs)):
                     await jobs.download_due()
                 async with AsyncSession(engine) as session:
-                    bad_key = (await session.exec(select(MessageKey).where(MessageKey.wamid == "wamid.bad-media"))).one()
+                    bad_key = (await session.exec(select(Message).where(Message.provider_message_id == "wamid.bad-media"))).one()
                     bad_asset = (await session.exec(select(MediaAsset).where(MediaAsset.message_id == bad_key.id))).one()
                     check("checksum mismatch becomes a visible attachment failure", bad_asset.state == "FAILED")
                     bad_aid = bad_asset.id
@@ -384,8 +382,7 @@ async def run():
                 thread = (await client.get(f"/inbox/conversations/{cid}/messages")).json()["messages"]
                 check("a failed reply shows Meta's reason", any(m["id"] == throttled and (m["event"] or {}).get("error") == "Meta's throughput limit was hit — send again shortly" for m in thread))
                 check("a throttled reply is offered Send again", any(m["id"] == throttled and m["resendable"] for m in thread))
-                # The copy's content is written, then staging fails before its key commits.
-                with patch.object(storage, "event", side_effect=RuntimeError("ClickHouse down")):
+                with patch.object(sender, "show", side_effect=RuntimeError("store down")):
                     response = await client.post(f"/inbox/conversations/{cid}/messages", json={**body, "resend_of": throttled})
                 thread = (await client.get(f"/inbox/conversations/{cid}/messages")).json()["messages"]
                 check("a resend that failed to stage still leaves the reply resendable", response.status_code == 503
@@ -411,7 +408,7 @@ async def run():
                 with patch.object(whatsapp, "send_message", side_effect=whatsapp.MetaApiError(429, {"error": {"code": 130429, "message": "throttle"}})):
                     await dispatch(gone)
                 async with AsyncSession(engine) as session:
-                    key = await session.get(MessageKey, gone)
+                    key = await session.get(Message, gone)
                     key.expired = True
                     session.add(key); await session.commit()
                 thread = (await client.get(f"/inbox/conversations/{cid}/messages")).json()["messages"]
@@ -425,7 +422,7 @@ async def run():
                 buttons = {"type": "button", "body": {"text": "Hi Sir"}, "action": {"buttons": [{"type": "reply", "reply": {"id": "y", "title": "Yes"}}]}}
                 skipped = await flow_step("other-number", "919876543210", other, "interactive", buttons)
                 async with AsyncSession(engine) as session:
-                    check("a flow message for another number stays out of the inbox", skipped is None and not await session.get(MessageKey, other))
+                    check("a flow message for another number stays out of the inbox", skipped is None and not await session.get(Message, other))
                 unread = next(c for c in (await client.get("/inbox/conversations")).json()["conversations"] if c["id"] == cid)["unread_count"]
                 before_keys = await keys_in(cid)
                 callback = await flow_step(settings.meta_phone_number_id, "+919876543210", sent, "interactive", buttons)
@@ -439,17 +436,17 @@ async def run():
                 check("a status that beats the send's answer still finds the flow message", await state(sent) == "READ")
                 await flow_step(sent, "ACCEPTED", wamid="wamid.flow-buttons", kind="interactive", content=buttons)
                 async with AsyncSession(engine) as session:
-                    key = await session.get(MessageKey, sent)
+                    key = await session.get(Message, sent)
                 thread = (await client.get(f"/inbox/conversations/{cid}/messages")).json()["messages"]
                 shown = next(m for m in thread if m["id"] == sent)
                 check("the send's answer keeps the earlier READ and binds the Meta ID",
-                      await state(sent) == "READ" and key.wamid == "wamid.flow-buttons"
+                      await state(sent) == "READ" and key.provider_message_id == "wamid.flow-buttons"
                       and shown["content"]["parts"]["buttons"] == ["Yes"] and not shown["resendable"])
                 picture = {"id": "meta-media-1", "caption": "Pic"}
                 await flow_step(settings.meta_phone_number_id, "919800000001", picked, "image", picture)
                 await flow_step(picked, "ACCEPTED", wamid="wamid.flow-image", kind="image", content=picture)
                 async with AsyncSession(engine) as session:
-                    key = await session.get(MessageKey, picked)
+                    key = await session.get(Message, picked)
                     fresh = await session.get(Conversation, key.conversation_id)
                     asset = (await session.exec(select(MediaAsset).where(MediaAsset.message_id == picked))).one()
                 check("a flow message to a new number creates its conversation and contact", fresh.phone == "919800000001" and fresh.contact_id)
@@ -476,8 +473,12 @@ async def run():
                     connection = (await session.exec(select(WhatsAppConnection))).one()
                     connection.waba_id, connection.phone_number_id = "different", "different"
                     session.add(connection); await session.commit()
-                check("changed database connection hides old conversations despite stale settings", not (await client.get("/inbox/conversations")).json()["conversations"])
-                check("changed connection cannot read old thread or media", (await client.get(f"/inbox/conversations/{cid}/messages")).status_code == 404 and (await client.get(f"/inbox/media/{aid}")).status_code == 404)
+                listed = (await client.get("/inbox/conversations")).json()["conversations"]
+                check("a replaced number's conversations stay readable", cid in {c["id"] for c in listed}
+                      and (await client.get(f"/inbox/conversations/{cid}/messages")).status_code == 200
+                      and (await client.get(f"/inbox/media/{aid}")).status_code == 200)
+                refused = await client.post(f"/inbox/conversations/{cid}/messages", json={"type": "text", "text": "from the old number"})
+                check("but can't be replied to: the reply would come from another number", refused.status_code == 409)
                 settings.meta_waba_id, settings.meta_phone_number_id = old_waba, old_number
                 async with AsyncSession(engine) as session:
                     connection = (await session.exec(select(WhatsAppConnection))).one()
@@ -533,7 +534,7 @@ async def run():
                 before = len(send_calls)
                 await process(payload(fixture))
                 async with AsyncSession(engine) as session:
-                    count = (await session.exec(select(MessageKey).where(MessageKey.wamid == "wamid.signed"))).all()
+                    count = (await session.exec(select(Message).where(Message.provider_message_id == "wamid.signed"))).all()
                     check("a duplicate webhook creates no duplicate inbound or automatic send", len(count) == 1 and len(send_calls) == before)
                 # A reply quoting a broadcast shows the text that broadcast actually sent.
                 from app.models.broadcasts import Broadcast
@@ -578,17 +579,17 @@ async def run():
                 client.cookies.set(settings.jwt_cookie_name, await login_cookie(actor))
                 # Expiry keeps message/key tombstones, so replay cannot resurrect content.
                 async with AsyncSession(engine) as session:
-                    expiring = (await session.exec(select(MessageKey).where(MessageKey.wamid == "wamid.signed"))).one()
+                    expiring = (await session.exec(select(Message).where(Message.provider_message_id == "wamid.signed"))).one()
                     expiring.created_at = utcnow() - timedelta(days=410)
                     session.add(expiring)
                     await session.commit()
                 await jobs.cleanup()
                 await process(payload(fixture))
                 async with AsyncSession(engine) as session:
-                    expired = (await session.exec(select(MessageKey).where(MessageKey.wamid == "wamid.signed"))).one()
+                    expired = (await session.exec(select(Message).where(Message.provider_message_id == "wamid.signed"))).one()
                     check("expired message tombstone survives replay", expired.expired)
-                with patch.object(storage, "contents", side_effect=RuntimeError("CH down")):
-                    check("history outage returns explicit 503", (await client.get(f"/inbox/conversations/{cid}/messages")).status_code == 503)
+                with patch.object(clickhouse, "execute", side_effect=RuntimeError("CH down")):
+                    check("broadcast history outage returns explicit 503", (await client.get(f"/inbox/conversations/{cid}/messages")).status_code == 503)
         print(f"\n{len(checks)} inbox checks passed", flush=True)
         Path("/tmp/openping-inbox-results.json").write_text(json.dumps(checks, indent=2))
     finally:

@@ -16,6 +16,7 @@ from app.models.contacts import Contact
 from app.core.settings import settings
 from app.models.templates import utcnow
 from app.core import whatsapp_client as whatsapp
+from tests import workspace
 from tests.broadcasts.test_broadcasts_api import (
     PASSWORD, RUN, USER, VARIABLES, SendStub, cleanup, drain, drop_clickhouse, run_once, seed,
     skip_rabbitmq, use_clickhouse,
@@ -46,11 +47,12 @@ async def run() -> int:
 
     async with AsyncSession(engine) as session:
         contacts = [Contact(name=f"Pace {i}", phone={"country_code": "91", "number": f"6{int(RUN, 16) % 10**5:05d}{i:04d}"},
-                            created_by=owner_id, waba_id=settings.meta_waba_id or None) for i in range(N)]
+                            created_by=owner_id) for i in range(N)]
         session.add_all(contacts)
         await session.flush()
         ids = [c.id for c in contacts]
         await session.commit()
+    await workspace.own(engine, owner_id)  # and so these contacts
 
     try:
         with patch.object(whatsapp, "send_template_message", side_effect=stub.send):

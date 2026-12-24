@@ -9,7 +9,8 @@ import { Chip, Avatar, SkeletonRows, card, confirmAction, Pager } from "@/compon
 type Contact = {
   id: string;
   name: string;
-  phone: { country_code: string; number: string };
+  /* None for someone who has only written on a channel without numbers. */
+  phone: { country_code: string; number: string } | null;
   instagram_username: string | null;
   facebook_user_id: string | null;
   opted_out: boolean;
@@ -174,10 +175,10 @@ export function ContactsTable({ refreshKey, initialSearch = "" }: { refreshKey?:
                 <input
                   type="checkbox"
                   aria-label="Select everyone on this page"
-                  checked={data.length > 0 && data.every((c) => picked.has(c.id))}
+                  checked={data.some((c) => c.phone) && data.every((c) => !c.phone || picked.has(c.id))}
                   onChange={(e) => setPicked((prev) => {
                     const next = new Set(prev);
-                    data.forEach((c) => (e.target.checked ? next.add(c.id) : next.delete(c.id)));
+                    data.filter((c) => c.phone).forEach((c) => (e.target.checked ? next.add(c.id) : next.delete(c.id)));
                     return next;
                   })}
                   className="size-4 cursor-pointer accent-[#C2410C]"
@@ -209,6 +210,8 @@ export function ContactsTable({ refreshKey, initialSearch = "" }: { refreshKey?:
                     type="checkbox"
                     aria-label={`Select ${c.name}`}
                     checked={picked.has(c.id)}
+                    disabled={!c.phone}
+                    title={c.phone ? undefined : "No phone number, so campaigns can't reach them"}
                     onChange={(e) => setPicked((prev) => {
                       const next = new Set(prev);
                       if (e.target.checked) next.add(c.id);
@@ -227,10 +230,10 @@ export function ContactsTable({ refreshKey, initialSearch = "" }: { refreshKey?:
                     </span>
                   </span>
                 </td>
-                <td className={`${td} whitespace-nowrap tabular-nums`}>+{[c.phone?.country_code, c.phone?.number].filter(Boolean).join(" ")}</td>
+                <td className={`${td} whitespace-nowrap tabular-nums`}>{c.phone ? `+${[c.phone.country_code, c.phone.number].filter(Boolean).join(" ")}` : "—"}</td>
                 <td className={`${td} text-[var(--op-ink-2)]`}>{c.instagram_username ? `@${c.instagram_username}` : "—"}</td>
                 <td className={td}>
-                  <OptOutToggle key={c.id} contact={c} />
+                  {c.phone ? <OptOutToggle key={c.id} contact={c} /> : "—"}
                 </td>
                 <td className={`${td} pr-[18px] text-right`}>
                   <MessageButton contact={c} />

@@ -13,8 +13,14 @@ media_router = APIRouter(prefix="/inbox/media", tags=["inbox"])
 @router.get("/conversations")
 async def conversations(q: str = Query(default="", max_length=200), unread: bool = False,
                         cursor: str | None = Query(default=None, max_length=1024), limit: int = Query(default=50, ge=1, le=100),
+                        channel: str | None = Query(default=None, max_length=32), account_id: Id | None = None,
                         session: AsyncSession = Depends(inbox_session)):
-    return await controller.conversations(session, q, unread, cursor, limit)
+    return await controller.conversations(session, q, unread, cursor, limit, channel, account_id)
+
+
+@router.get("/accounts")
+async def inbox_accounts(session: AsyncSession = Depends(inbox_session)):
+    return await controller.accounts(session)
 
 
 @router.post("/conversations")
@@ -44,8 +50,9 @@ async def send(cid: Id, body: SendBody, request: Request, session: AsyncSession 
 
 
 @media_router.post("", status_code=201)
-async def upload(file: UploadFile = File(), kind: str = Query(), session: AsyncSession = Depends(inbox_session)):
-    return await controller.upload(session, file, kind)
+async def upload(file: UploadFile = File(), kind: str = Query(), conversation_id: Id | None = None,
+                 session: AsyncSession = Depends(inbox_session)):
+    return await controller.upload(session, file, kind, conversation_id)
 
 
 @media_router.get("/{asset_id}")

@@ -1,6 +1,6 @@
 import re
 
-from sqlalchemy import func, or_, text, update
+from sqlalchemy import and_, func, or_, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -10,6 +10,7 @@ from app.core.db import lock
 from app.models.templates import utcnow
 from app.core.whatsapp_connection import active_waba_id
 from app.plugins import hooks
+from app.repositories.channels import ChannelRepository
 
 _SORTABLE = {"id": Contact.id, "name": Contact.name}
 
@@ -21,17 +22,8 @@ _OPTED_OUT_IDS = text("""
 """)
 
 
-# Skips a number the WABA already has: the unique index would refuse it.
-_MOVE_ALL = text("""
-    UPDATE contacts n SET waba_id = CAST(:waba AS VARCHAR)
-    WHERE n.waba_id IS DISTINCT FROM CAST(:waba AS VARCHAR)
-      AND NOT EXISTS (SELECT 1 FROM contacts c WHERE c.waba_id IS NOT DISTINCT FROM CAST(:waba AS VARCHAR)
-                      AND c.phone_digits = n.phone_digits AND n.phone_digits <> '')
-""")
-
-
-def in_waba(waba_id: str | None):
-    return Contact.waba_id.is_(None) if waba_id is None else Contact.waba_id == waba_id
+def in_org(org_id: str):
+    return and_(Contact.org_id == org_id, Contact.merged_into.is_(None))
 
 
 class ContactRepository:
@@ -44,20 +36,21 @@ class ContactRepository:
     async def get(self, contact_id: str) -> Contact | None:
         return await self.session.get(Contact, contact_id)
 
-    async def get_by_phone_digits(self, waba_id: str | None, digits: str) -> Contact:
-        return (await self.session.exec(select(Contact).where(in_waba(waba_id), Contact.phone_digits == digits))).one()
+    async def get_by_phone_digits(self, org_id: str, digits: str) -> Contact:
+        return (await self.session.exec(select(Contact).where(in_org(org_id), Contact.phone_digits == digits))).one()
 
-    async def find_by_phone_digits(self, waba_id: str | None, digits: str) -> Contact | None:
-        return (await self.session.exec(select(Contact).where(in_waba(waba_id), Contact.phone_digits == digits))).first()
+    async def find_by_phone_digits(self, org_id: str, digits: str) -> Contact | None:
+        return (await self.session.exec(select(Contact).where(in_org(org_id), Contact.phone_digits == digits))).first()
 
-    async def insert_phone_if_absent(self, waba_id: str | None, name: str, phone: dict, created_by: str) -> None:
+    async def insert_phone_if_absent(self, org_id: str, name: str, phone: dict, created_by: str) -> None:
         await self.session.execute(
-            insert(Contact).values(waba_id=waba_id, name=name, phone=phone, created_by=created_by)
+            insert(Contact).values(org_id=org_id, name=name, phone=phone, created_by=created_by)
             .on_conflict_do_nothing()
         )
 
-    async def move_all(self, waba_id: str | None) -> None:
-        await self.session.execute(_MOVE_ALL, {"waba": waba_id})
+    async def merged_ids(self, contact_id: str) -> list[str]:
+        """The contact's ID and those of the duplicates merged into it, which older records name."""
+        return [contact_id, *(await self.session.exec(select(Contact.id).where(Contact.merged_into == contact_id))).all()]
 
     async def has_opt_out(self, waba_id: str | None, phone: str, *, marketing: bool = False) -> bool:
         """A suppression (blocks every send), or with marketing=True Meta's marketing stop."""
@@ -87,10 +80,10 @@ class ContactRepository:
     async def opted_out_contact_ids(self, waba_id: str | None, *, marketing: bool) -> list[str]:
         return list((await self.session.execute(_OPTED_OUT_IDS, {"waba": waba_id, "marketing": marketing})).scalars().all())
 
-    async def ids_by_phone_digits(self, waba_id: str | None, digits: set[str]) -> dict[str, str]:
+    async def ids_by_phone_digits(self, org_id: str, digits: set[str]) -> dict[str, str]:
         return dict(
             (await self.session.execute(
-                select(Contact.phone_digits, Contact.id).where(in_waba(waba_id), Contact.phone_digits.in_(digits))
+                select(Contact.phone_digits, Contact.id).where(in_org(org_id), Contact.phone_digits.in_(digits))
             )).all()
         )
 
@@ -100,12 +93,12 @@ class ContactRepository:
         if digits := re.sub(r"\D", "", q):  # "+91 98765" must find 9198765...
             conditions.append(Contact.phone_digits.contains(digits))
         return list((await self.session.exec(
-            select(Contact.id).where(or_(*conditions)).order_by(Contact.id).limit(limit))).all())
+            select(Contact.id).where(in_org(hooks.current_org()), or_(*conditions)).order_by(Contact.id).limit(limit))).all())
 
     async def search(
         self, q: str | None, sort: str, order: str, offset: int, limit: int, params=()
     ) -> tuple[list[Contact], int]:
-        query = select(Contact)
+        query = select(Contact).where(in_org(hooks.current_org()))
         if q:
             like = f"%{q}%"
             query = query.where(
@@ -134,16 +127,28 @@ class ContactRepository:
     async def active_waba_id(self) -> str | None:
         return await active_waba_id(self.session)
 
-    async def consent_flags(self, waba_id: str | None, phones: list[str]) -> dict[str, tuple[bool, bool]]:
-        """phone -> (suppressed, marketing_stopped), only for phones with either set."""
+    async def merged_into(self, contact_ids: list[str]) -> dict[str, str]:
+        """merged contact -> the one it was joined to, for those of these that were."""
+        found: dict[str, str] = {}
+        for i in range(0, len(contact_ids), 10_000):
+            found.update((await self.session.exec(select(Contact.id, Contact.merged_into).where(
+                Contact.id.in_(contact_ids[i:i + 10_000]), Contact.merged_into.is_not(None)))).all())
+        return found
+
+    async def consent_flags(self, waba_ids: list[str], phones: list[str]) -> dict[str, tuple[bool, bool]]:
+        """phone -> (suppressed, marketing_stopped) on any of these WABAs, only for phones with either set."""
         rows = await self.session.exec(
-            select(OptOut.phone, OptOut.suppressed, OptOut.marketing_stopped).where(
-                OptOut.waba_id == waba_id,
+            select(OptOut.phone, func.bool_or(OptOut.suppressed), func.bool_or(OptOut.marketing_stopped)).where(
+                OptOut.waba_id.in_(waba_ids),
                 OptOut.phone.in_(phones),
                 or_(OptOut.suppressed, OptOut.marketing_stopped),
-            )
+            ).group_by(OptOut.phone)
         )
         return {phone: (suppressed, stopped) for phone, suppressed, stopped in rows.all()}
+
+    async def org_wabas(self) -> list[str]:
+        """Every WABA of the caller's organization; the active one too, as an environment's has no account yet."""
+        return sorted({*await ChannelRepository(self.session).wabas(hooks.current_org()), await self.active_waba_id()} - {None})
 
     async def lock_consent(self, waba_id: str | None, phone: str) -> None:
         # Same lock as a STOP/START webhook, which reads then writes this row.
@@ -166,17 +171,17 @@ class ContactRepository:
             .values(suppressed=False)
         )
 
-    async def insert_new(self, rows: list[dict], created_by: str, waba_id: str | None) -> list[str]:
+    async def insert_new(self, rows: list[dict], created_by: str, org_id: str) -> list[str]:
         """Return IDs of newly inserted numbers; preserve existing contacts and sort inserts to
         prevent concurrent deadlocks."""
         rows = sorted(rows, key=lambda row: phone_digits(row["phone"]))
         result = await self.session.execute(
             insert(Contact)
-            .values([{**row, "created_by": created_by, "waba_id": waba_id} for row in rows])
+            .values([{**row, "created_by": created_by, "org_id": org_id} for row in rows])
             .on_conflict_do_nothing(
                 # A literal, not a bound parameter: PostgreSQL's generic plan
                 # (from the 6th run on) can't match a parameter to the index.
-                index_elements=["waba_id", "phone_digits"], index_where=text("phone_digits <> ''")
+                index_elements=["org_id", "phone_digits"], index_where=text("phone_digits <> '' AND merged_into IS NULL")
             )
             .returning(Contact.id)
         )

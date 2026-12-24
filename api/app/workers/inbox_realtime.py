@@ -14,31 +14,37 @@ def templates_channel(waba: str) -> tuple[str, str]:
     return ("templates", waba)
 
 
+def account_channel(account_id: str) -> tuple[str, str]:
+    return ("account", account_id)
+
+
 class InboxNotifications:
     def __init__(self):
         self.listeners: dict[tuple[str, str], set[asyncio.Queue]] = {}
         self.available = False
 
-    def subscribe(self, scope):
+    def subscribe(self, *channels):
+        """One queue for everything on these channels."""
         # Each template event is its own toast; a batch of approvals must not collapse into one.
-        queue = asyncio.Queue(maxsize=32 if scope[0] == "templates" else 1)
-        self.listeners.setdefault(scope, set()).add(queue)
+        queue = asyncio.Queue(maxsize=32 if channels and channels[0][0] == "templates" else 1)
+        for channel in channels:
+            self.listeners.setdefault(channel, set()).add(queue)
         return queue
 
-    def unsubscribe(self, scope, queue):
-        listeners = self.listeners.get(scope, set())
-        listeners.discard(queue)
-        if not listeners:
-            self.listeners.pop(scope, None)
+    def unsubscribe(self, channels, queue):
+        for channel in channels:
+            listeners = self.listeners.get(channel, set())
+            listeners.discard(queue)
+            if not listeners:
+                self.listeners.pop(channel, None)
 
     def publish(self, scope=None, *, kind="inbox.changed", **data):
-        groups = [self.listeners.get(scope, set())] if scope else list(self.listeners.values())
-        for listeners in groups:
-            for queue in listeners:
-                # Notifications only say "reload"; coalescing them loses nothing.
-                if queue.full():
-                    queue.get_nowait()
-                queue.put_nowait({"type": kind, **data})
+        groups = [self.listeners.get(scope, set())] if scope else self.listeners.values()
+        for queue in set().union(*groups):
+            # Notifications only say "reload"; coalescing them loses nothing.
+            if queue.full():
+                queue.get_nowait()
+            queue.put_nowait({"type": kind, **data})
 
     def notified(self, connection, pid, channel, payload):
         try:
@@ -48,10 +54,8 @@ class InboxNotifications:
                              template=message.get("template"), status=message.get("status"),
                              field=message.get("field"))
                 return
-            waba, number = message
-            if isinstance(waba, str) and isinstance(number, str):
-                self.publish((waba, number))
-        except (ValueError, TypeError):
+            self.publish(account_channel(message["account"]))
+        except (ValueError, TypeError, KeyError):
             logger.warning("Ignored malformed inbox notification")
 
     async def run(self):

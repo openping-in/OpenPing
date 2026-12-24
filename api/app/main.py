@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.openapi.utils import get_openapi
 from fastapi.middleware.cors import CORSMiddleware
 
-from app import plugins
+from app import migrate, plugins
 from app.core import clickhouse, token_scopes
 from app.routers.auth import router as auth_router
 from app.workers import broadcast_consumer
@@ -15,14 +15,11 @@ from app.core import queue as send_queue
 from app.routers.broadcasts import router as broadcasts_router
 from app.routers.contacts import router as contacts_router
 from app.routers.flows import router as flows_router
-from app.core.db import init_db
 from app.core import discord_bot
 from app.core.db import engine
 from sqlmodel.ext.asyncio.session import AsyncSession
 from app.core.whatsapp_connection import load_into_settings as load_whatsapp_connection
 from app.core.settings import settings
-from app.repositories.contacts import ContactRepository
-from app.services.contacts import ContactService
 from app.middlewares.auth import AuthenticationMiddleware
 from app.middlewares.access_logging import RedactQuerySecrets
 from app.middlewares.upload_guard import UploadGuard
@@ -31,6 +28,7 @@ from app.workers import upload_importer
 from app.routers.uploads import router as uploads_router
 from app.routers.webhooks import router as webhooks_router
 from app.routers.whatsapp import router as whatsapp_router
+from app.routers.instagram import router as instagram_router
 
 from app.utils.flow_media import LIMITS as FLOW_LIMITS
 from app.utils.inbox_media import LIMITS as INBOX_LIMITS
@@ -46,11 +44,9 @@ logging.getLogger("uvicorn.access").addFilter(RedactQuerySecrets())
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await init_db()
-    await clickhouse.init_clickhouse()
+    await migrate.run()
     async with AsyncSession(engine) as session:
         await load_whatsapp_connection(session, validate_environment=True)
-        await ContactService(ContactRepository(session)).follow_connection()
     worker = asyncio.create_task(broadcast_consumer.run_forever())
     inbox = asyncio.create_task(inbox_worker.run_forever())
     webhooks = asyncio.create_task(webhook_worker.run_forever())
@@ -69,7 +65,7 @@ async def lifespan(app: FastAPI):
 # Bump the version on breaking API changes; SDKs record the version they were generated from.
 plugins.setup()
 app = FastAPI(
-    title="OpenPing API", version="2.0.0", lifespan=lifespan, generate_unique_id_function=lambda route: route.name
+    title="OpenPing API", version="3.0.0", lifespan=lifespan, generate_unique_id_function=lambda route: route.name
 )
 app.add_middleware(UploadGuard, limits={"/inbox/media": INBOX_LIMITS, "/flows/media": FLOW_LIMITS})
 app.add_middleware(AuthenticationMiddleware)
@@ -92,6 +88,7 @@ app.include_router(templates_router)
 app.include_router(uploads_router)
 app.include_router(webhooks_router)
 app.include_router(whatsapp_router)
+app.include_router(instagram_router)
 app.include_router(inbox_router)
 app.include_router(inbox_media_router)
 
