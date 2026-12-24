@@ -174,7 +174,7 @@ function BroadcastsPage() {
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="relative overflow-x-auto">
           <table className="w-full min-w-[820px] border-collapse text-[13px]">
             <thead>
               <tr className="text-[var(--op-muted)]">
