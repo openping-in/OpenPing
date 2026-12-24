@@ -1,8 +1,11 @@
 import { Link } from "@tanstack/react-router";
 import { Dialog } from "radix-ui";
+import { useRef, useState } from "react";
 
 import { TemplatePreview } from "@/components/template-preview";
+import { useCan } from "@/ext/shell";
 
+import { SendTest } from "./-send-test";
 import { SEND_ICON, StatusChip, TemplateTile, btnLight, metaLine } from "./-template-parts";
 import { EDITABLE, QUALITY, QUALITY_UNRATED, canDuplicate, canFix, canUse, explain, fixLabel, historyOf, type Template } from "./-template-meta";
 
@@ -20,6 +23,9 @@ export function TemplateSheet({
   onClose: () => void;
   onDelete: (t: Template) => void;
 }) {
+  const mayTest = useCan()("broadcasts.create") && canUse(t);
+  const [testing, setTesting] = useState(false);
+  const testBtn = useRef<HTMLButtonElement>(null);
   const problem = explain(t);
   const quality = t.quality_score ? QUALITY[t.quality_score] : undefined;
   const editable = EDITABLE.has(t.status);
@@ -40,7 +46,7 @@ export function TemplateSheet({
         <Dialog.Content
           onInteractOutside={(e) => inConfirm(e) && e.preventDefault()}
           onFocusOutside={(e) => inConfirm(e) && e.preventDefault()}
-          onEscapeKeyDown={(e) => document.querySelector("dialog[open]") && e.preventDefault()}
+          onEscapeKeyDown={(e) => (testing || document.querySelector("dialog[open]")) && e.preventDefault()}
           className="op-app fixed inset-y-3 right-3 z-50 flex w-[500px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-[22px] bg-[var(--op-panel)] text-sm text-[var(--op-ink)] shadow-[0_24px_60px_rgba(20,20,20,0.25)] outline-none"
         >
           <div className="flex items-start gap-3 px-5 pt-[18px] pb-2.5">
@@ -58,7 +64,11 @@ export function TemplateSheet({
           </div>
 
           <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-5 pt-1 pb-4">
-            <TemplatePreview components={t.components} inbox />
+            {testing ? (
+              <SendTest t={t} onClose={() => { setTesting(false); requestAnimationFrame(() => testBtn.current?.focus()); }} />
+            ) : (
+              <TemplatePreview components={t.components} inbox />
+            )}
 
             {problem && (
               <div className="flex flex-col gap-1.5 rounded-2xl border border-[var(--op-bad-line)] bg-[var(--op-bad-bg)] px-4 py-3.5">
@@ -113,11 +123,16 @@ export function TemplateSheet({
           </div>
 
           <div className="flex flex-none justify-end gap-2.5 border-t border-[var(--op-line)] bg-[var(--op-card)] px-5 py-3.5">
-            <button type="button" onClick={onClose} className="min-h-11 cursor-pointer rounded-full border-0 bg-[var(--op-field)] px-[18px] text-sm font-semibold text-[var(--op-ink)]">
+            <button type="button" onClick={onClose} className="hidden min-h-11 cursor-pointer rounded-full border-0 bg-[var(--op-field)] px-[18px] text-sm font-semibold text-[var(--op-ink)] sm:block">
               Close
             </button>
-            {canUse(t) && (
-              <Link to="/dashboard/broadcasts/new" className="flex min-h-11 items-center gap-2 rounded-full bg-[#C2410C] px-5 text-sm font-semibold text-white no-underline">
+            {mayTest && !testing && (
+              <button ref={testBtn} type="button" onClick={() => setTesting(true)} className="min-h-11 flex-1 cursor-pointer rounded-full border-0 bg-[var(--op-peach-2)] px-5 text-sm font-semibold text-[var(--op-rust)] shadow-[inset_0_0_0_1px_var(--op-peach-line)] sm:flex-none">
+                Send test
+              </button>
+            )}
+            {canUse(t) && !testing && (
+              <Link to="/dashboard/broadcasts/new" search={{ template: String(t.id) }} className="flex min-h-11 flex-1 items-center justify-center gap-2 whitespace-nowrap sm:flex-none rounded-full bg-[#C2410C] px-5 text-sm font-semibold text-white no-underline">
                 <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d={SEND_ICON} /></svg>
                 Use in campaign
               </Link>

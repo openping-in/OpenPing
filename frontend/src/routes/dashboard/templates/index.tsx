@@ -1,5 +1,5 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { API } from "@/lib/api";
@@ -9,7 +9,9 @@ import { Arrow, Pager, PageHeader, PlusDisc, Skeleton, SkeletonRows, card, confi
 import { allTemplates } from "@/lib/all-templates";
 import { TemplatePreview } from "@/components/template-preview";
 import { Dropdown } from "@/components/ui/dropdown";
+import { useCan } from "@/ext/shell";
 
+import { SendTest } from "./-send-test";
 import { SEND_ICON, StatusChip, TemplateTile, metaLine } from "./-template-parts";
 import { TemplateSheet } from "./-template-sheet";
 import { STARTERS } from "./-starters";
@@ -136,7 +138,9 @@ function TemplatesPage() {
 
       if (!res.ok) {
         // Preserve the current list if Meta sync fails.
-        toast.error(formatError(data.detail, "Could not sync with Meta"));
+        const why = formatError(data.detail, "Could not sync with Meta");
+        if (quiet) toast.error("Couldn't check Meta for changes, so this is the last saved list.", { id: "template-sync", description: why });
+        else toast.error(why);
         return;
       }
 
@@ -292,7 +296,7 @@ function TemplatesPage() {
             </div>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="relative overflow-x-auto">
             <table className="w-full border-collapse text-[13px]">
               <thead>
                 <tr className="text-left text-[var(--op-muted)]">
@@ -377,7 +381,7 @@ function TemplatesPage() {
 
         {selected && (
           <aside aria-label="Template details" className="flex min-w-0 flex-[1_1_340px] flex-col gap-3.5">
-            <SelectedCard t={selected} onMore={() => setSheetId(selected.id)} />
+            <SelectedCard key={selected.id} t={selected} onMore={() => setSheetId(selected.id)} />
 
             {attention.length > 0 && (
               <section aria-label="Needs your attention" className={`${card} flex flex-col px-5 pt-4 pb-2`}>
@@ -424,6 +428,9 @@ function Stat({ label, value, chip, note, aria, onGo, bad = false }: { label: st
 }
 
 function SelectedCard({ t, onMore }: { t: Template; onMore: () => void }) {
+  const mayTest = useCan()("broadcasts.create") && canUse(t);
+  const [testing, setTesting] = useState(false);
+  const testBtn = useRef<HTMLButtonElement>(null);
   const problem = explain(t);
   const quality = t.quality_score ? QUALITY[t.quality_score] : undefined;
   const wait = GROUPS.review.match(t.status)
@@ -443,7 +450,11 @@ function SelectedCard({ t, onMore }: { t: Template; onMore: () => void }) {
         <StatusChip status={t.status} />
       </div>
 
-      <TemplatePreview components={t.components} clamp inbox />
+      {testing ? (
+        <SendTest t={t} onClose={() => { setTesting(false); requestAnimationFrame(() => testBtn.current?.focus()); }} />
+      ) : (
+        <TemplatePreview components={t.components} clamp inbox />
+      )}
 
       {problem && (
         <div className="flex gap-2 rounded-[14px] border border-[var(--op-bad-line)] bg-[var(--op-bad-bg)] px-3.5 py-3 text-xs leading-normal text-[var(--op-ink-2)]">
@@ -460,9 +471,9 @@ function SelectedCard({ t, onMore }: { t: Template; onMore: () => void }) {
       )}
       {wait && <span className="text-xs text-[var(--op-muted)]">{wait}</span>}
 
-      <div className="flex flex-wrap gap-2">
+      {!testing && <div className="flex flex-wrap gap-2">
         {canUse(t) && (
-          <Link to="/dashboard/broadcasts/new" className="flex min-h-11 flex-[1_1_140px] items-center justify-center gap-2 rounded-full bg-[#C2410C] text-sm font-semibold text-white no-underline">
+          <Link to="/dashboard/broadcasts/new" search={{ template: String(t.id) }} className="flex min-h-11 basis-full items-center justify-center gap-2 rounded-full bg-[#C2410C] text-sm font-semibold text-white no-underline">
             <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d={SEND_ICON} /></svg>
             Use in campaign
           </Link>
@@ -472,10 +483,15 @@ function SelectedCard({ t, onMore }: { t: Template; onMore: () => void }) {
             {fixLabel(t)}
           </Link>
         )}
+        {mayTest && (
+          <button ref={testBtn} type="button" onClick={() => setTesting(true)} className="flex min-h-11 flex-[1_1_110px] cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--op-peach-2)] text-sm font-semibold text-[var(--op-rust)] shadow-[inset_0_0_0_1px_var(--op-peach-line)]">
+            Send test
+          </button>
+        )}
         <button type="button" onClick={onMore} className="flex min-h-11 flex-[1_1_110px] cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--op-peach-2)] text-sm font-semibold text-[var(--op-rust)] shadow-[inset_0_0_0_1px_var(--op-peach-line)]">
           Details
         </button>
-      </div>
+      </div>}
     </section>
   );
 }
