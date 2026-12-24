@@ -27,7 +27,7 @@ function OptOutToggle({ contact }: { contact: Contact }) {
   const [busy, setBusy] = useState(false);
 
   async function toggle() {
-    if (!optedOut && !(await confirmAction(`Opt out ${contact.name}?`, "Broadcasts and inbox replies stop sending to them until you opt them back in.", "Opt out"))) return;
+    if (!optedOut && !(await confirmAction(`Opt out ${contact.name}?`, "Campaigns and inbox replies stop sending to them until you opt them back in.", "Opt out"))) return;
     setBusy(true);
     try {
       const res = await fetch(`${API}/contacts/${contact.id}/opt-out`, {
@@ -49,7 +49,7 @@ function OptOutToggle({ contact }: { contact: Contact }) {
       {optedOut ? (
         <Chip tone="Opted out">Opted out</Chip>
       ) : contact.marketing_stopped ? (
-        <span title="They stopped marketing messages in WhatsApp. Marketing broadcasts skip them; utility messages and inbox replies still go. Only they can resume marketing.">
+        <span title="They stopped marketing messages in WhatsApp. Marketing campaigns skip them; utility messages and inbox replies still go. Only they can resume marketing.">
           <Chip tone="No marketing">No marketing</Chip>
         </span>
       ) : (
@@ -166,7 +166,7 @@ export function ContactsTable({ refreshKey, initialSearch = "" }: { refreshKey?:
           </Link>
         </div>
       </div>
-      <div className="overflow-x-auto">
+      <div className="relative overflow-x-auto">
         <table className="w-full min-w-[640px] border-collapse text-[13px]">
           <thead>
             <tr className="text-left text-[var(--op-muted)]">
@@ -197,7 +197,7 @@ export function ContactsTable({ refreshKey, initialSearch = "" }: { refreshKey?:
               </th>
               <th className={th}>Phone</th>
               <th className={th}>Instagram</th>
-              <th className={th}>Broadcasts</th>
+              <th className={th}>Campaigns</th>
               <th className={`${th} pr-[18px]`}><span className="sr-only">Actions</span></th>
             </tr>
           </thead>

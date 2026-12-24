@@ -4,22 +4,24 @@ import { useEffect, useState } from "react";
 import { API } from "@/lib/api";
 import { formatError } from "@/lib/api-error";
 import { toast } from "sonner";
-import { PageHeader, PlusDisc, Skeleton, SkeletonRows, Soon, card, outlineBtn, primaryBtn } from "@/components/op";
+import { PageHeader, PlusDisc, Skeleton, SkeletonRows, card, outlineBtn, primaryBtn } from "@/components/op";
 import { CountryPicker } from "@/components/country-picker";
 import { COUNTRIES } from "@/lib/countries";
 import { ContactsTable } from "./-contacts-table";
 import { ImportContacts } from "./-import-contacts";
 
 export const Route = createFileRoute("/dashboard/contacts/")({
-  validateSearch: (search: Record<string, unknown>): { q?: string } => ({
+  // ?open=import opens the import panel, for "Import contacts" links elsewhere.
+  validateSearch: (search: Record<string, unknown>): { q?: string; open?: "import" } => ({
     q: typeof search.q === "string" ? search.q : undefined,
+    open: search.open === "import" ? "import" : undefined,
   }),
   component: ContactsPage,
 });
 
 function ContactsPage() {
   const [refreshKey, setRefreshKey] = useState(0);
-  const { q } = Route.useSearch();
+  const { q, open } = Route.useSearch();
   const navigate = useNavigate();
   // A ?q= link filters the table once, then leaves the URL so the same link filters it again.
   const [linked, setLinked] = useState<string | undefined>();
@@ -31,7 +33,7 @@ function ContactsPage() {
   useEffect(() => {
     if (q !== undefined) void navigate({ to: "/dashboard/contacts", search: {}, replace: true });
   }, [q, navigate]);
-  const [panel, setPanel] = useState<"add" | "import" | null>(null);
+  const [panel, setPanel] = useState<"add" | "import" | null>(open ?? null);
   const [total, setTotal] = useState<number | null>(null);
 
   // Unfiltered total for the headline card, independent of the table's search.
@@ -72,20 +74,6 @@ function ContactsPage() {
           <div className="op-display text-[50px] leading-none font-semibold tracking-[-0.04em]">{total === null ? <Skeleton className="my-[5px] h-10 w-24" /> : total.toLocaleString()}</div>
           <div className="text-[13px] text-[var(--op-peach)]">Shared across your team</div>
         </div>
-        {[
-          ["Opted in", "Subscribed share of your audience"],
-          ["Customers", "Placed at least one order"],
-          ["New leads", "From chatbot and website"],
-        ].map(([label, note]) => (
-          <div key={label} className={`${card} flex flex-col gap-3 px-5 pt-5 pb-[18px]`}>
-            <span className="text-base font-semibold">{label}</span>
-            <div className="op-display text-[50px] leading-none font-semibold tracking-[-0.04em] text-[var(--op-line-3)]">–</div>
-            <div className="flex items-center gap-2 text-[13px] text-[var(--op-muted)]">
-              <Soon />
-              {note}
-            </div>
-          </div>
-        ))}
       </section>
 
       <div className="flex flex-wrap items-start gap-3.5">

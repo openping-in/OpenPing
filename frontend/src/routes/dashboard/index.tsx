@@ -72,7 +72,7 @@ function Overview() {
             New campaign
           </Link>
         )}
-        {can("contacts.import") && <Link to="/dashboard/contacts" className={outlineBtn}>Import contacts</Link>}
+        {can("contacts.import") && <Link to="/dashboard/contacts" search={{ open: "import" }} className={outlineBtn}>Import contacts</Link>}
       </PageHeader>
 
       {error && <p role="alert" className="m-0 rounded-xl bg-red-50 p-3 text-sm text-red-800">{error}</p>}
