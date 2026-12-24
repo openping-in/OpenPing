@@ -406,12 +406,19 @@ function TopBar() {
 function MobileNav() {
   const path = useRouterState({ select: (s) => s.location.pathname })
   const shown = useNavFilter()
+  const nav = useRef<HTMLElement>(null)
+  // The strip is wider than a phone: bring the page you are on into view.
+  useEffect(() => {
+    const strip = nav.current
+    const here = strip?.querySelector<HTMLElement>("[aria-current=page]")
+    if (strip && here) strip.scrollLeft = here.offsetLeft - (strip.clientWidth - here.offsetWidth) / 2
+  }, [path])
   return (
-    <nav aria-label="Primary" className="flex gap-1 overflow-x-auto rounded-[20px] bg-[var(--op-panel)] p-1.5 md:hidden">
+    <nav ref={nav} aria-label="Primary" className="relative flex gap-1 overflow-x-auto rounded-[20px] bg-[var(--op-panel)] p-1.5 md:hidden">
       {[...MENU, ...GENERAL].filter((n) => shown(n.to)).map((n) => {
         const on = n.to === "/dashboard" ? path === "/dashboard" || path === "/dashboard/" : path.startsWith(n.to)
         return (
-          <Link key={n.id} to={n.to} className={`flex flex-none items-center gap-2 rounded-xl px-3 py-2 text-sm no-underline ${on ? "bg-[var(--op-card)] font-semibold text-[var(--op-ink)]" : "text-[var(--op-muted)]"}`}>
+          <Link key={n.id} to={n.to} aria-current={on ? "page" : undefined} className={`flex flex-none items-center gap-2 rounded-xl px-3 py-2 text-sm no-underline ${on ? "bg-[var(--op-card)] font-semibold text-[var(--op-ink)]" : "text-[var(--op-muted)]"}`}>
             <Icon d={n.icon} active={on} />
             {n.label}
           </Link>
