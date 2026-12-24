@@ -122,7 +122,7 @@ export function TemplateSheet({
             {editNote && <span className="text-xs leading-snug text-[var(--op-muted)]">{editNote}</span>}
           </div>
 
-          <div className="flex flex-none justify-end gap-2.5 border-t border-[var(--op-line)] bg-[var(--op-card)] px-5 py-3.5">
+          <div className={`${testing ? "hidden sm:flex" : "flex"} flex-none justify-end gap-2.5 border-t border-[var(--op-line)] bg-[var(--op-card)] px-5 py-3.5`}>
             <button type="button" onClick={onClose} className="hidden min-h-11 cursor-pointer rounded-full border-0 bg-[var(--op-field)] px-[18px] text-sm font-semibold text-[var(--op-ink)] sm:block">
               Close
             </button>
