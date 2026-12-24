@@ -79,6 +79,8 @@ class Settings(BaseSettings):
     inbox_media_enabled: bool = False
     # Enable only after the pinned version/account contract is verified live.
     inbox_reactions_enabled: bool = False
+    # Instagram DMs in the inbox. Off until it has been checked against a real account.
+    instagram_enabled: bool = False
     webhook_max_bytes: int = 4 * 1024 * 1024
     webhook_queue_max_bytes: int = 1024 * 1024 * 1024
     inbox_broadcast_slice_seconds: float = 1.0

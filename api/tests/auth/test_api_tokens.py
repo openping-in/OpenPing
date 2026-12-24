@@ -140,20 +140,27 @@ async def checks(transport, fail) -> None:
 
 
 async def upgrades(transport, fail) -> None:
-    """A token from before scopes keeps working after init_db adds them, and only gets them once."""
+    """A token from before scopes keeps working after the upgrade adds them, and only gets them once."""
     from app.core.db import engine, init_db
+    from app.migrations.startup_sql import STATEMENTS
+
+    async def upgrade():  # as revision 0001 does
+        async with engine.begin() as conn:
+            for statement in STATEMENTS:
+                await conn.execute(sql_text(statement))
 
     browser = await sign_in(transport, OTHER)
     old = (await browser.post("/auth/tokens", json={"name": "old", "scopes": ["contacts:read"]})).json()
     async with engine.begin() as conn:
         await conn.execute(sql_text("ALTER TABLE api_tokens DROP COLUMN scopes"))
-    await init_db()
+    await upgrade()
     if (await browser.get("/auth/tokens")).json()["tokens"][0]["scopes"] != list(token_scopes.KEYS):
         fail("a token from before scopes should get every scope")
     if (await bearer(transport, old["token"]).delete("/whatsapp/connection")).status_code != 403:
         fail("…but not the WhatsApp connection")
     async with engine.begin() as conn:
         await conn.execute(sql_text("UPDATE api_tokens SET scopes = '[]' WHERE id = :id"), {"id": old["id"]})
+    await upgrade()
     await init_db()
     if (await bearer(transport, old["token"]).get("/contacts")).status_code != 403:
         fail("a restart must not hand scopes out again")

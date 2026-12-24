@@ -4,12 +4,17 @@ import asyncio
 from datetime import timedelta
 import logging
 
+from sqlalchemy import or_
+from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.db import engine
 from app.core.settings import settings
 from app.core import inbox_pending as pending
 from app.core import queue as send_queue
+from app.core import instagram_client as instagram
+from app.models.channels import INSTAGRAM, ChannelAccount, InstagramConnection
+from app.repositories.channels import ChannelRepository
 from app.repositories.inbox import InboxRepository
 from app.services.inbox import active_scope, changed, settle_sent
 from app.core.whatsapp_connection import connected_numbers
@@ -24,7 +29,8 @@ async def nudge_replies():
     if not settings.inbox_replies_enabled:
         return
     async with AsyncSession(engine) as session:
-        numbers = await connected_numbers(session)
+        numbers = await connected_numbers(session) \
+            | (await ChannelRepository(session).connected_ids(INSTAGRAM) if settings.instagram_enabled else set())
     for number in numbers:
         if await pending.waiting(number):
             await send_queue.publish_replies(number)
@@ -61,9 +67,8 @@ async def download_due():
             setattr(asset, name, value)
         repo.add(asset)
         if asset.message_id and not retry:
-            key = await repo.get_key(asset.message_id)
-            c = await repo.lock_conversation(key.conversation_id)
-            await changed(session, c, "media", key.id)
+            message = await repo.get_message(asset.message_id)
+            await changed(session, await repo.lock_conversation(message.conversation_id))
         await repo.commit()
     return True
 
@@ -74,14 +79,14 @@ async def acknowledge_read(cid):
         async with AsyncSession(engine) as session:
             repo = InboxRepository(session)
             c = await repo.get_conversation(cid)
-            if not c:
+            if not c or c.phone_number_id is None:
                 return
             waba, number, connection = await active_scope(session, phone_number_id=c.phone_number_id)
             if (c.waba_id, c.phone_number_id) != (waba, number):
                 return
-            key = await repo.latest_read_inbound(c.id, c.read_seq)
-            if key and key.created_at > utcnow() - timedelta(days=30):
-                await whatsapp.mark_message_read(key.wamid, phone_number_id=c.phone_number_id, access_token=connection.access_token)
+            message = await repo.latest_read_inbound(c.id, c.read_seq)
+            if message and message.created_at > utcnow() - timedelta(days=30):
+                await whatsapp.mark_message_read(message.provider_message_id, phone_number_id=c.phone_number_id, access_token=connection.access_token)
     except Exception as error:
         logger.warning("Read acknowledgement for conversation %s failed (%s)", cid, type(error).__name__)
 
@@ -104,9 +109,7 @@ async def cleanup():
     from app.utils.inbox_media import LocalObjects
     async with AsyncSession(engine) as session:
         repo = InboxRepository(session)
-        for key in await repo.keys_to_expire(200):
-            key.expired = True
-            repo.add(key)
+        await repo.expire_messages(200)
         for asset in await repo.assets_to_expire(100):
             LocalObjects().path(asset.object_key).unlink(missing_ok=True)
             asset.state = "EXPIRED"
@@ -122,6 +125,38 @@ async def cleanup():
             asset = await repo.get_asset(path.name)
             if asset is None:
                 path.unlink(missing_ok=True)
+
+
+# Meta's tokens last 60 days, and one can be renewed once it is a day old.
+RENEW_BEFORE = timedelta(days=30)
+
+
+async def refresh_instagram_tokens():
+    """Renew Instagram tokens well before they expire. One Meta no longer accepts needs its owner."""
+    now = utcnow()
+    async with AsyncSession(engine) as session:
+        due = (await session.exec(select(InstagramConnection.account_id).where(
+            or_(InstagramConnection.token_expires_at.is_(None), InstagramConnection.token_expires_at < now + RENEW_BEFORE),
+            InstagramConnection.updated_at < now - timedelta(days=1)))).all()
+    for account_id in due:
+        async with AsyncSession(engine) as session:
+            connection = (await session.exec(select(InstagramConnection).where(InstagramConnection.account_id == account_id)
+                                             .with_for_update(skip_locked=True))).first()
+            if connection is None or connection.updated_at >= now - timedelta(days=1):
+                continue
+            try:
+                renewed = await instagram.refresh(connection.access_token)
+                connection.access_token = renewed["access_token"]
+                connection.token_expires_at = now + timedelta(seconds=int(renewed.get("expires_in") or 0) or 60 * 86400)
+            except instagram.InstagramError as error:
+                logger.warning("Instagram token of account %s not renewed: %s", account_id, error.message)
+                if error.token_dead or (connection.token_expires_at and connection.token_expires_at <= now):
+                    account = await session.get(ChannelAccount, account_id)
+                    account.status = "reconnect"
+                    session.add(account)
+            connection.updated_at = now  # tried today, whatever came of it
+            session.add(connection)
+            await session.commit()
 
 
 async def loop(work, enabled=lambda: True):
@@ -145,6 +180,8 @@ async def maintenance():
             await cleanup()
             await nudge_replies()
             await settle_abandoned_flows()
+            if settings.instagram_enabled:
+                await refresh_instagram_tokens()
         except asyncio.CancelledError:
             raise
         except Exception:

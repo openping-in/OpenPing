@@ -7,7 +7,8 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.models.contacts import Contact
 from app.core.db import lock
-from app.models.inbox import Conversation, MediaAsset, MessageKey
+from app.models.channels import WHATSAPP, ChannelAccount, ContactChannel
+from app.models.inbox import Conversation, MediaAsset, Message
 from app.models.templates import utcnow
 
 
@@ -37,36 +38,41 @@ class InboxRepository:
 
     async def lock_conversation(self, cid: str, *, reload: bool = False) -> Conversation:
         """Row-locked for this transaction; reload overwrites what this session already holds."""
-        query = select(Conversation).where(Conversation.id == cid).with_for_update()
+        query = select(Conversation).where(Conversation.id == cid).with_for_update(of=Conversation)
         if reload:
             query = query.execution_options(populate_existing=True)
         return (await self.session.exec(query)).one()
 
     async def last_inbound_at(self, number: str, phone: str) -> datetime | None:
-        """When this contact last wrote to this number, from its inbox conversation."""
-        return (await self.session.execute(select(func.max(Conversation.last_inbound_at)).where(
-            Conversation.phone_number_id == number, Conversation.phone == phone))).scalar_one_or_none()
+        """When this contact last wrote to this WhatsApp number, from its inbox conversation."""
+        return (await self.session.execute(
+            select(func.max(Conversation.last_inbound_at))
+            .join(ChannelAccount, ChannelAccount.id == Conversation.account_id)
+            .join(ContactChannel, ContactChannel.id == Conversation.contact_channel_id)
+            .where(ChannelAccount.channel == WHATSAPP, ChannelAccount.external_id == number,
+                   ContactChannel.address == phone))).scalar_one_or_none()
 
-    async def find_scoped_conversation(
-        self, cid: str, waba: str, number: str, *, for_update: bool = False
-    ) -> Conversation | None:
-        query = select(Conversation).where(Conversation.id == cid, Conversation.waba_id == waba,
-                                           Conversation.phone_number_id == number)
+    async def between(self, account_id: str, contact_channel_id: str) -> Conversation | None:
+        return (await self.session.exec(select(Conversation).where(
+            Conversation.account_id == account_id, Conversation.contact_channel_id == contact_channel_id))).first()
+
+    async def find_visible(self, cid: str, account_ids: list[str], *, for_update: bool = False) -> Conversation | None:
+        query = select(Conversation).where(Conversation.id == cid, Conversation.account_id.in_(account_ids))
         if for_update:
-            query = query.with_for_update().execution_options(populate_existing=True)
+            query = query.with_for_update(of=Conversation).execution_options(populate_existing=True)
         return (await self.session.exec(query)).first()
 
     async def conversations_page(
-        self, waba: str, number: str, q: str, unread: bool,
-        after: tuple[datetime, str] | None, limit: int,
+        self, account_ids: list[str], q: str, unread: bool, after: tuple[datetime, str] | None, limit: int,
     ) -> list[Conversation]:
         """Newest activity first; limit + 1 rows so the caller can tell if there's another page."""
-        query = select(Conversation).where(Conversation.waba_id == waba, Conversation.phone_number_id == number)
+        query = select(Conversation).where(Conversation.account_id.in_(account_ids))
         if q:
             escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            query = query.outerjoin(Contact, Contact.id == Conversation.contact_id).where(or_(
-                Conversation.profile_name.ilike(f"%{escaped}%", escape="\\"),
-                Conversation.phone.ilike(f"%{escaped}%", escape="\\"), Contact.name.ilike(f"%{escaped}%", escape="\\")))
+            query = query.join(ContactChannel, ContactChannel.id == Conversation.contact_channel_id)\
+                .outerjoin(Contact, Contact.id == ContactChannel.contact_id).where(or_(*(
+                    column.ilike(f"%{escaped}%", escape="\\") for column in (
+                        Conversation.profile_name, ContactChannel.address, Contact.name, Contact.instagram_username))))
         if unread:
             query = query.where(Conversation.unread_count > 0)
         if after:
@@ -82,54 +88,91 @@ class InboxRepository:
         return (await self.session.execute(update(Conversation).where(Conversation.id == cid)
             .values(revision=Conversation.revision + 1).returning(Conversation.revision))).scalar_one()
 
-    async def notify(self, waba: str, number: str) -> None:
+    async def notify(self, account_id: str) -> None:
         # PostgreSQL delivers NOTIFY only after commit, including changes made by other API workers.
         await self.session.execute(text("SELECT pg_notify('openping_inbox', :scope)"),
-                                   {"scope": json.dumps([waba, number])})
+                                   {"scope": json.dumps({"account": account_id})})
 
-    # Message keys
+    # Messages
 
-    async def existing_keys(self, ids: list[str]) -> set[str]:
-        return set((await self.session.exec(select(MessageKey.id).where(MessageKey.id.in_(ids)))).all()) if ids else set()
-
-    async def get_key(self, mid: str) -> MessageKey | None:
-        return await self.session.get(MessageKey, mid)
-
-    async def find_key(
-        self, waba: str, number: str, wamid: str | None, *,
-        direction: str | None = None, conversation_id: str | None = None, projected: bool | None = None,
-    ) -> MessageKey | None:
-        query = select(MessageKey).where(MessageKey.waba_id == waba, MessageKey.phone_number_id == number,
-                                         MessageKey.wamid == wamid)
-        if direction is not None:
-            query = query.where(MessageKey.direction == direction)
-        if conversation_id is not None:
-            query = query.where(MessageKey.conversation_id == conversation_id)
-        if projected is not None:
-            query = query.where(MessageKey.projected == projected)
+    async def get_message(self, mid: str, *, for_update: bool = False) -> Message | None:
+        query = select(Message).where(Message.id == mid)
+        if for_update:
+            query = query.with_for_update().execution_options(populate_existing=True)
         return (await self.session.exec(query)).first()
 
-    async def keys_page(self, cid: str, before_seq: int | None, limit: int) -> list[MessageKey]:
+    async def find_message(
+        self, account_id: str, provider_message_id: str | None, *,
+        direction: str | None = None, conversation_id: str | None = None, shown: bool = False,
+    ) -> Message | None:
+        query = select(Message).where(Message.account_id == account_id, Message.provider_message_id == provider_message_id)
+        if direction is not None:
+            query = query.where(Message.direction == direction)
+        if conversation_id is not None:
+            query = query.where(Message.conversation_id == conversation_id)
+        if shown:
+            query = query.where(Message.seq.is_not(None))
+        return (await self.session.exec(query)).first()
+
+    async def messages_page(self, cid: str, before_seq: int | None, limit: int) -> list[Message]:
         """Newest first; limit + 1 rows so the caller can tell if there's more."""
-        query = select(MessageKey).where(MessageKey.conversation_id == cid, MessageKey.projected == True)  # noqa: E712
+        query = select(Message).where(Message.conversation_id == cid, Message.seq.is_not(None))
         if before_seq is not None:
-            query = query.where(MessageKey.seq < before_seq)
-        return list((await self.session.exec(query.order_by(MessageKey.seq.desc()).limit(limit + 1))).all())
+            query = query.where(Message.seq < before_seq)
+        return list((await self.session.exec(query.order_by(Message.seq.desc()).limit(limit + 1))).all())
+
+    async def resent(self, ids: list[str]) -> set[str]:
+        """Which of these messages a later reply was sent again from."""
+        return set((await self.session.exec(select(Message.resend_of).where(Message.resend_of.in_(ids)))).all()) if ids else set()
+
+    async def previews(self, ids: list[str]) -> dict[str, str]:
+        return dict((await self.session.execute(select(Message.id, func.left(Message.text, 200)).where(
+            Message.id.in_(ids), Message.expired == False))).all()) if ids else {}  # noqa: E712
 
     async def count_unread_after(self, cid: str, through: int) -> int:
-        return (await self.session.exec(select(func.count()).select_from(MessageKey).where(
-            MessageKey.conversation_id == cid, MessageKey.projected == True,  # noqa: E712
-            MessageKey.direction == "IN", MessageKey.seq > through))).one()
+        return (await self.session.exec(select(func.count()).select_from(Message).where(
+            Message.conversation_id == cid, Message.direction == "IN", Message.seq > through))).one()
 
-    async def latest_read_inbound(self, cid: str, read_seq: int) -> MessageKey | None:
-        return (await self.session.exec(select(MessageKey).where(MessageKey.conversation_id == cid,
-            MessageKey.direction == "IN", MessageKey.projected == True, MessageKey.expired == False,  # noqa: E712
-            MessageKey.seq <= read_seq, MessageKey.wamid.is_not(None)).order_by(MessageKey.seq.desc()).limit(1))).first()
+    async def latest_read_inbound(self, cid: str, read_seq: int) -> Message | None:
+        return (await self.session.exec(select(Message).where(Message.conversation_id == cid,
+            Message.direction == "IN", Message.expired == False,  # noqa: E712
+            Message.seq <= read_seq, Message.provider_message_id.is_not(None)).order_by(Message.seq.desc()).limit(1))).first()
 
-    async def keys_to_expire(self, limit: int) -> list[MessageKey]:
-        # SQL calendar intervals match ClickHouse's 13-month TTL.
-        return list((await self.session.exec(select(MessageKey).where(MessageKey.expired == False,  # noqa: E712
-            MessageKey.created_at < text("now() - interval '13 months'")).limit(limit))).all())
+    async def latest_with(self, contact_id: str, account_ids: list[str]) -> Conversation | None:
+        return (await self.session.exec(select(Conversation).join(
+            ContactChannel, ContactChannel.id == Conversation.contact_channel_id).where(
+            ContactChannel.contact_id == contact_id, Conversation.account_id.in_(account_ids))
+            .order_by(Conversation.last_activity_at.desc().nulls_last()).limit(1))).first()
+
+    async def sending_text(self, cid: str, body: str) -> Message | None:
+        """The oldest reply with this text whose send Meta hasn't answered yet."""
+        return (await self.session.exec(select(Message).where(
+            Message.conversation_id == cid, Message.direction == "OUT", Message.provider_message_id.is_(None),
+            Message.status.in_(["IN_FLIGHT", "UNKNOWN"]), Message.type == "text", Message.text == body)
+            .order_by(Message.seq).limit(1).with_for_update())).first()
+
+    async def parts(self, account_id: str, provider_message_id: str) -> list[Message]:
+        """A message and the rows its further attachments were stored as (`<id>#1`…)."""
+        return list((await self.session.exec(select(Message).where(Message.account_id == account_id, or_(
+            Message.provider_message_id == provider_message_id,
+            Message.provider_message_id.startswith(provider_message_id + "#", autoescape=True))).order_by(Message.seq))).all())
+
+    async def mark_seen(self, cid: str, through: int, statuses: list[str]) -> int:
+        return (await self.session.execute(update(Message).where(
+            Message.conversation_id == cid, Message.direction == "OUT", Message.seq <= through, Message.status.in_(statuses))
+            .values(status="READ", status_event={"status": "read"}))).rowcount
+
+    async def expire_message_assets(self, mid: str) -> None:
+        """The cleanup deletes the file: an asset past its time."""
+        await self.session.execute(update(MediaAsset).where(MediaAsset.message_id == mid, MediaAsset.state != "EXPIRED")
+                                   .values(created_at=utcnow() - timedelta(days=5000)))
+
+    async def expire_messages(self, limit: int) -> None:
+        """Blank what is past the 13 months content is kept; the row stays, so the thread keeps its place."""
+        await self.session.execute(text(
+            "UPDATE messages SET expired = true, text = '', payload = NULL, status_event = NULL, reaction = NULL WHERE id IN ("
+            "SELECT id FROM messages WHERE NOT expired AND created_at < now() - interval '13 months' LIMIT :limit FOR UPDATE SKIP LOCKED)"),
+            {"limit": limit})
 
     # Media assets
 
@@ -143,11 +186,9 @@ class InboxRepository:
         return (await self.session.exec(select(MediaAsset).where(MediaAsset.state == "PENDING", MediaAsset.due_at <= utcnow())
             .order_by(MediaAsset.due_at).limit(1).with_for_update(skip_locked=True))).first()
 
-    async def assets_for(
-        self, waba: str, number: str, message_ids: list[str], asset_ids: set[str]
-    ) -> list[MediaAsset]:
+    async def assets_for(self, account_id: str, message_ids: list[str], asset_ids: set[str]) -> list[MediaAsset]:
         return list((await self.session.exec(select(MediaAsset).where(
-            MediaAsset.waba_id == waba, MediaAsset.phone_number_id == number,
+            MediaAsset.account_id == account_id,
             or_(MediaAsset.message_id.in_(message_ids), MediaAsset.id.in_(asset_ids))))).all())
 
     async def assets_to_expire(self, limit: int) -> list[MediaAsset]:

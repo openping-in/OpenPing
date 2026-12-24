@@ -26,6 +26,7 @@ PUBLIC_PATHS = {
     # Meta calls this one; it authenticates by X-Hub-Signature-256 instead
     # of the session cookie. See app/controllers/webhooks.py.
     "/webhooks/whatsapp",
+    "/webhooks/instagram",
 }
 
 

@@ -872,6 +872,17 @@ async def upload_flow(client, stub, template_id, fail) -> None:
         if sent != {"919876543210": ["Ada From File", "ADA20"], "919000000001": ["Grace", "GR30"],
                     "919000000002": ["Linus", "LI10"]}:
             fail(f"merged files should send each person once, first file winning: {sent}")
+    # The files' two rows for one person, joined after they were imported.
+    from app.core.db import engine
+    join = "UPDATE contacts SET merged_into = {} WHERE phone_digits = '919000000002'"
+    async with engine.begin() as conn:
+        await conn.execute(sql_text(join.format("(SELECT id FROM contacts WHERE phone_digits = '919000000001' LIMIT 1)")))
+    joined = await client.post("/broadcasts", json={**body, "upload_id": None, "upload_ids": [upload["id"], second_upload["id"]]})
+    if joined.status_code != 200 or joined.json()["broadcast"]["total"] != 2:
+        fail(f"contacts joined into one should be sent once: {joined.status_code} {joined.text[:200]}")
+    await drain()
+    async with engine.begin() as conn:
+        await conn.execute(sql_text(join.format("NULL")))
     both = await client.post("/broadcasts", json={**body, "upload_id": upload["id"], "upload_ids": [second_upload["id"]]})
     if both.status_code != 422:
         fail(f"a file and a list of files together should be 422: {both.status_code}")

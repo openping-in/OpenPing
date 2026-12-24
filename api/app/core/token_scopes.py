@@ -28,7 +28,7 @@ CATALOG = (
           ("POST /broadcasts", "POST /broadcasts/test", "POST /broadcasts/media", "POST /broadcasts/preview",
            "POST /broadcasts/{id}/retry", "POST /broadcasts/{id}/pause", "POST /broadcasts/{id}/cancel")),
     Scope("inbox:read", "Read chats", "Read conversations and their attachments",
-          ("GET /inbox/conversations", "GET /inbox/conversations/{id}/messages", "GET /inbox/media/{id}")),
+          ("GET /inbox/accounts", "GET /inbox/conversations", "GET /inbox/conversations/{id}/messages", "GET /inbox/media/{id}")),
     Scope("inbox:write", "Send messages", "Start chats, reply and send attachments",
           ("POST /inbox/conversations", "POST /inbox/conversations/{id}/messages", "POST /inbox/conversations/{id}/read",
            "POST /inbox/media", "POST /inbox/media/{id}/retry")),

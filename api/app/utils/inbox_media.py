@@ -160,7 +160,82 @@ def checksum_matches(expected, actual):
     return expected in {actual.hex(), base64.b64encode(actual).decode()}
 
 
+# What Instagram delivers, with its own size limits.
+INSTAGRAM_LIMITS = {"image": 8 * 1024**2, "audio": 25 * 1024**2, "video": 25 * 1024**2, "document": 25 * 1024**2}
+_INSTAGRAM_TYPES = (  # by the file's first bytes: the link's own claim isn't trusted
+    ("image/jpeg", lambda h: h.startswith(b"\xff\xd8\xff")), ("image/png", lambda h: h.startswith(b"\x89PNG\r\n\x1a\n")),
+    ("image/webp", lambda h: h.startswith(b"RIFF") and h[8:12] == b"WEBP"), ("image/gif", lambda h: h[:6] in (b"GIF87a", b"GIF89a")),
+    ("application/pdf", lambda h: h.startswith(b"%PDF-")), ("video/mp4", lambda h: h[4:8] == b"ftyp"),
+    ("audio/ogg", lambda h: h.startswith(b"OggS")), ("audio/wav", lambda h: h.startswith(b"RIFF") and h[8:12] == b"WAVE"),
+    ("audio/mpeg", lambda h: h.startswith(b"ID3") or h[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2")),
+    ("audio/aac", lambda h: h[:2] in (b"\xff\xf1", b"\xff\xf9")))
+
+
+def instagram_type(head: bytes, kind: str) -> str:
+    mime = next((mime for mime, matches in _INSTAGRAM_TYPES if matches(head)), None)
+    if kind == "audio" and mime == "video/mp4":
+        mime = "audio/mp4"  # the same container
+    family = {"document": "application"}.get(kind, kind)
+    if mime is None or mime.split("/")[0] != family:
+        raise ValueError("Unsupported inbound attachment type")
+    return mime
+
+
+async def retrieve_link(asset, *, client=None):
+    """Save a file Instagram gave a link to. Only from Meta's own hosts, wherever the link redirects."""
+    from urllib.parse import urlsplit
+
+    import httpx
+
+    from app.core.instagram_client import MEDIA_HOSTS
+
+    def allowed(url):
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        return parts.scheme == "https" and parts.port in (None, 443) and any(host == h or host.endswith("." + h) for h in MEDIA_HOSTS)
+
+    limit, url, objects = INSTAGRAM_LIMITS[asset.kind], asset.provider_url, LocalObjects()
+    own = client or httpx.AsyncClient(timeout=60)
+    fd, temporary = tempfile.mkstemp(dir=objects.root)
+    digest, size = hashlib.sha256(), 0
+    try:
+        for _ in range(4):
+            if not allowed(url):
+                raise ValueError("Attachment link isn't Meta's")
+            async with own.stream("GET", url, follow_redirects=False) as response:
+                if response.is_redirect:
+                    url = str(response.next_request.url)
+                    continue
+                if response.status_code in (400, 401, 403, 404, 410):
+                    raise ValueError("Attachment link has expired")
+                response.raise_for_status()
+                with os.fdopen(fd, "wb") as output:
+                    fd = None
+                    async for chunk in response.aiter_bytes():
+                        size += len(chunk)
+                        if size > limit:
+                            raise ValueError("Inbound attachment exceeds size limit")
+                        digest.update(chunk)
+                        output.write(chunk)
+                    output.flush()
+                    os.fsync(output.fileno())
+                break
+        else:
+            raise ValueError("Attachment link redirects too often")
+        mime = instagram_type(header(temporary), asset.kind)
+        objects.commit(temporary, asset.object_key)
+    finally:
+        if fd is not None:
+            os.close(fd)
+        Path(temporary).unlink(missing_ok=True)
+        if client is None:
+            await own.aclose()
+    return {"mime": mime, "size": size, "checksum": digest.hexdigest(), "state": "READY"}
+
+
 async def retrieve(asset):
+    if asset.provider_url:
+        return await retrieve_link(asset)
     from app.core.db import engine
     async with AsyncSession(engine) as session:
         waba, number, connection = await active_scope(session, phone_number_id=asset.phone_number_id)

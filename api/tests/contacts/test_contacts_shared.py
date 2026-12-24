@@ -1,4 +1,4 @@
-"""Check phone uniqueness per WABA, duplicate merging, contacts following the connection, and
+"""Check phone uniqueness per organization, merged duplicates, and
 preservation on reimport. Requires DATABASE_URL naming openping_tests; also imported by test_uploads.py."""
 
 import asyncio
@@ -66,48 +66,32 @@ async def run() -> int:
     owner_id, _, (ada_id, _) = await seed()
     other_email = f"other-{USER['email']}"
     try:
-        # 1. Numbers stored twice before the unique index are merged on
-        # startup, into the oldest contact.
-        await sql("DROP INDEX uq_contacts_waba_phone_digits")
-        twin = (await sql(
-            "INSERT INTO contacts (name, phone, created_by) VALUES "
-            "('Ada Twin', '{\"country_code\": \"+91\", \"number\": \"98765-43210\"}', :o) RETURNING id",
-            o=owner_id,
-        )).scalar_one()
-        await init_db()
-        rows = (await sql("SELECT id::text, name FROM contacts WHERE phone_digits = :p", p=ADA)).all()
-        check("startup merges a number stored twice into the oldest contact",
-              [tuple(r) for r in rows] == [(ada_id, "Ada Lovelace")], rows)
-        check("the newer twin is gone", (await sql("SELECT count(*) FROM contacts WHERE id = :t", t=twin)).scalar_one() == 0)
-        check("startup twice changes nothing", await init_db() is None)
-
-        # 2. Another WABA keeps its own contact for the number, and a restart merges neither.
-        waba_a, waba_b = f"waba-a-{USER['email']}", f"waba-b-{USER['email']}"
+        # 1. Another organization keeps its own contact for the number, and starting again merges neither:
+        # the clean-up that once ran on every start would have deleted one.
+        waba_a = f"waba-a-{USER['email']}"
         elsewhere = str((await sql(
-            "INSERT INTO contacts (name, phone, created_by, waba_id) VALUES "
-            "('Ada Elsewhere', '{\"country_code\": \"91\", \"number\": \"9876543210\"}', :o, :w) RETURNING id",
-            o=owner_id, w=waba_b,
+            "INSERT INTO contacts (name, phone, created_by, org_id) VALUES "
+            "('Ada Elsewhere', '{\"country_code\": \"91\", \"number\": \"9876543210\"}', :o, gen_random_uuid()) RETURNING id",
+            o=owner_id,
         )).scalar_one())
         await init_db()
         rows = set((await sql("SELECT id::text FROM contacts WHERE phone_digits = :p", p=ADA)).scalars().all())
-        check("the same number in another WABA is its own contact, kept on restart", rows == {ada_id, elsewhere}, rows)
+        check("the same number in another organization is its own contact, kept on restart", rows == {ada_id, elsewhere}, rows)
 
-        # 3. The list follows the connection: into a new WABA, through a disconnect, but never onto
-        # a number the WABA already has.
-        async def follow(waba: str) -> str | None:
-            settings.meta_waba_id = waba
-            async with AsyncSession(engine) as session:
-                await ContactService(ContactRepository(session)).follow_connection()
-            return (await sql("SELECT waba_id FROM contacts WHERE id = :i", i=ada_id)).scalar_one()
+        # 2. A duplicate merged into another contact is out of the lists but still there by its ID.
+        org_id = (await sql("SELECT org_id FROM contacts WHERE id = :i", i=ada_id)).scalar_one()
+        twin = str((await sql(
+            "INSERT INTO contacts (name, phone, created_by, org_id, merged_into) VALUES "
+            "('Ada Twin', '{\"country_code\": \"91\", \"number\": \"9876543210\"}', :o, :org, :i) RETURNING id",
+            o=owner_id, org=org_id, i=ada_id)).scalar_one())
+        async with AsyncSession(engine) as session:
+            contacts = ContactService(ContactRepository(session))
+            check("a merged contact is still found by its ID", [c.name for c in await contacts.get_many([twin])] == ["Ada Twin"])
+            found = await contacts.find_by_phone(str(org_id), ADA)
+            check("its number belongs to the one it was merged into", found.id == ada_id, found)
+            check("older records under the merged ID are found", await contacts.merged_ids(ada_id) == [ada_id, twin])
 
-        if not hooks.tenant_scoped:
-            check("a number the WABA already has stays where it was", await follow(waba_b) is None)
-            await sql("DELETE FROM contacts WHERE id = :i", i=elsewhere)
-            check("contacts join the connected WABA", await follow(waba_a) == waba_a)
-            check("contacts move on to the next one", await follow(waba_b) == waba_b)
-            check("contacts stay after a disconnect", await follow("") is None)
         settings.meta_waba_id = waba_a
-        await sql("UPDATE contacts SET waba_id = :w WHERE id = :i", w=waba_a, i=ada_id)
         await workspace.own(engine, owner_id, waba_a)
 
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://tests") as client:
@@ -125,7 +109,7 @@ async def run() -> int:
             response = await client.post("/contacts", json={"name": "Bad", "phone": {"country_code": "", "number": "123"}})
             check("an unusable number is refused with 400", response.status_code == 400, response.text)
 
-            check("the database refuses a number twice in a WABA", await _refused(sql, owner_id, waba_a))
+            check("the database refuses a number twice in an organization", await _refused(sql, owner_id, org_id))
 
         # 5. Another user sees the same contacts.
         async with AsyncSession(engine) as session:
@@ -148,10 +132,10 @@ async def run() -> int:
     return len(failures)
 
 
-async def _refused(sql, owner_id: int, waba_id: str) -> bool:
+async def _refused(sql, owner_id: str, org_id: str) -> bool:
     try:
-        await sql("INSERT INTO contacts (name, phone, created_by, waba_id) VALUES "
-                  "('Dup', '{\"country_code\": \"91\", \"number\": \"9876543210\"}', :o, :w)", o=owner_id, w=waba_id)
+        await sql("INSERT INTO contacts (name, phone, created_by, org_id) VALUES "
+                  "('Dup', '{\"country_code\": \"91\", \"number\": \"9876543210\"}', :o, :w)", o=owner_id, w=org_id)
     except Exception:
         return True
     return False

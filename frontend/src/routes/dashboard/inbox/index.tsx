@@ -6,6 +6,7 @@ import { API } from "@/lib/api";
 import { connectInboxLive, type InboxLiveState } from "@/lib/inbox-live";
 import type { TemplateComponents } from "@/lib/template-preview";
 import { Avatar, Skeleton, SkeletonRows, confirmAction } from "@/components/op";
+import { CHANNEL_NAME, ChannelIcon } from "@/components/channel-icon";
 import { TemplatePreview } from "@/components/template-preview";
 import { ContactButton, ContactPanel } from "@/ext/inbox";
 import { CONTACTS_LABEL } from "@/ext/shell";
@@ -16,10 +17,13 @@ export const Route = createFileRoute("/dashboard/inbox/")({
   component: Inbox,
 });
 
+// One of our numbers or profiles. A disconnected one's chats stay readable.
+type Account = { id: string; channel: string; external_id: string | null; name: string | null; status: "active" | "reconnect" | "disconnected" };
 type Conversation = {
-  id: string; contact_id: string | null; phone: string | null; profile_name: string;
+  id: string; channel: string; account: Account; contact_id: string | null; phone: string | null; profile_name: string;
   preview?: string | null; content_unavailable?: boolean; last_activity_at?: string | null; last_inbound_at?: string | null; unread_count: number; revision: number; read_seq: number; can_reply: boolean;
-  replies_enabled: boolean; media_enabled: boolean; reactions_enabled: boolean;
+  replies_enabled: boolean; templates_enabled: boolean; media_enabled: boolean; reactions_enabled: boolean;
+  text_limit: number; text_limit_unit: "characters" | "bytes";
 };
 type Message = {
   id: string; seq: number; direction: "IN" | "OUT"; created_at: string; provider_at: string | null;
@@ -166,7 +170,7 @@ function UnsupportedNote({ raw }: { raw?: Record<string, unknown> }) {
     <CircleAlert size={18} className="mt-0.5 flex-none opacity-75" />
     <div className="min-w-0">
       <div className="text-[13.5px] font-semibold">{label} can't be shown here</div>
-      <div className="text-xs opacity-75">WhatsApp doesn't share this message type with apps. Check it on the phone, or ask them to send it as text.</div>
+      <div className="text-xs opacity-75">This kind of message isn't shared with apps. Check it on the phone, or ask them to send it as text.</div>
     </div>
   </div>;
 }
@@ -239,6 +243,9 @@ function Inbox() {
   const [listLoaded, setListLoaded] = useState(false);
   const [query, setQuery] = useState("");
   const [onlyUnread, setOnlyUnread] = useState(false);
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  // "" for every account, else the query that narrows the list: "channel=…" or "account_id=…".
+  const [from, setFrom] = useState("");
   const { c: initial } = Route.useSearch();
   const navigate = useNavigate();
   const [selected, setSelected] = useState<string | null>(initial ?? null);
@@ -277,12 +284,12 @@ function Inbox() {
 
   const loadList = useCallback(async (cursor?: string) => {
     const data = await api<{ conversations: Conversation[]; next_cursor: string | null }>(
-      `/inbox/conversations?q=${encodeURIComponent(query)}&unread=${onlyUnread}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
+      `/inbox/conversations?q=${encodeURIComponent(query)}&unread=${onlyUnread}${from ? `&${from}` : ""}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
     setConversations((old) => cursor ? [...old, ...data.conversations.filter((c) => !old.some((x) => x.id === c.id))] : data.conversations);
     setListCursor(data.next_cursor);
     setListError("");
     setListLoaded(true);
-  }, [query, onlyUnread]);
+  }, [query, onlyUnread, from]);
 
   useEffect(() => {
     let stopped = false, active = false, dirty = false, urgent = false, failures = 0;
@@ -351,6 +358,7 @@ function Inbox() {
 
   useEffect(() => {
     void api<{ templates: Template[] }>("/broadcasts/templates").then((d) => setTemplates(d.templates)).catch(() => {});
+    void api<{ accounts: Account[] }>("/inbox/accounts").then((d) => setAccounts(d.accounts)).catch(() => {});
   }, []);
 
   function selectConversation(cid: string | null) {
@@ -415,7 +423,7 @@ function Inbox() {
     const body = new FormData(); body.append("file", file);
     setUploading(true); setSendError("");
     try {
-      const data = await api<{ id: string; kind: string; filename: string }>(`/inbox/media?kind=${kind}`, { method: "POST", body });
+      const data = await api<{ id: string; kind: string; filename: string }>(`/inbox/media?kind=${kind}&conversation_id=${cid}`, { method: "POST", body });
       if (selectedRef.current === cid) setAsset(data);
     } catch (e) { setSendError((e as Error).message); }
     finally { setUploading(false); }
@@ -424,12 +432,15 @@ function Inbox() {
   const panel = "flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[22px] border border-[var(--op-line)] bg-[var(--op-card)]";
   const c = thread?.conversation;
   const name = c ? c.profile_name || (c.phone ? `+${c.phone}` : "Conversation") : "";
+  const channelsUsed = [...new Set(accounts.map((a) => a.channel))];
+  // Instagram counts bytes, so a Hindi letter or an emoji uses up several.
+  const over = !!c && (c.text_limit_unit === "bytes" ? new TextEncoder().encode(draft).length : draft.length) > c.text_limit;
   const view = (on: boolean) => `flex min-h-8 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[13px] font-semibold ${on ? "border-[var(--op-ink)] bg-[var(--op-solid)] text-white" : "border-[var(--op-line)] bg-[var(--op-card)] text-[var(--op-ink)]"}`;
   const template = templates.find((t) => String(t.id) === templateId);
   const templateReady = !!template && missingValues(template, values).length === 0;
   // Files only go with a free-form reply: not with a template, and not outside the 24-hour window.
   const attachOff = !thread?.conversation.can_reply || !!templateId;
-  const canSend = thread && !sending && !uploading && thread.conversation.replies_enabled && thread.conversation.phone && (templateId ? templateReady : thread.conversation.can_reply && (draft.trim() || asset));
+  const canSend = thread && !sending && !uploading && !over && thread.conversation.replies_enabled && (templateId ? templateReady : thread.conversation.can_reply && (draft.trim() || asset));
 
   return <div className="flex h-[calc(100dvh-150px)] min-h-[560px] gap-3 p-3.5 md:h-[calc(100dvh-88px)]">
     <section aria-label="Conversations" className={`${panel} ${selected ? "hidden lg:flex" : "flex"} w-full flex-none lg:w-[310px]`}>
@@ -445,17 +456,22 @@ function Inbox() {
           <button type="button" aria-pressed={onlyUnread} onClick={() => setOnlyUnread(true)} className={view(onlyUnread)}>Unread</button>
           <span role="status" className="ml-auto flex items-center gap-1.5 text-xs text-[var(--op-muted)]"><span className={`size-2 rounded-full ${liveState === "live" ? "bg-[#22A04B]" : "bg-[var(--op-line-3)]"}`} />{liveState === "live" ? "Live" : liveState === "offline" ? "Offline" : liveState === "connecting" ? "Connecting…" : "Reconnecting…"}</span>
         </div>
+        {accounts.length > 1 && <select aria-label="Show chats from" value={from} onChange={(e) => setFrom(e.target.value)} className="min-h-9 w-full cursor-pointer rounded-full border border-[var(--op-line)] bg-[var(--op-card)] px-3 text-[13px] font-semibold text-[var(--op-ink)]">
+          <option value="">All accounts</option>
+          {channelsUsed.length > 1 && channelsUsed.map((x) => <option key={x} value={`channel=${x}`}>All {CHANNEL_NAME[x] ?? x}</option>)}
+          {accounts.map((a) => <option key={a.id} value={`account_id=${a.id}`}>{accountLabel(a)}{a.status === "disconnected" ? " (disconnected)" : ""}</option>)}
+        </select>}
       </div>
       {listError && <p role="alert" className="mx-[18px] my-1 text-sm text-destructive">{listError}</p>}
       <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pt-0.5 pb-3">
-        {conversations.map((x) => { const label = x.profile_name || (x.phone ? `+${x.phone}` : "Phone-less customer"); return <button type="button" key={x.id} onClick={() => selectConversation(x.id)} className={`flex w-full cursor-pointer items-center gap-3 rounded-xl border-0 px-2.5 py-2.5 text-left text-[var(--op-ink)] ${selected === x.id ? "bg-[var(--op-chip)]" : "bg-transparent hover:bg-[var(--op-panel)]"}`}>
+        {conversations.map((x) => { const label = x.profile_name || (x.phone ? `+${x.phone}` : "Customer"); return <button type="button" key={x.id} onClick={() => selectConversation(x.id)} className={`flex w-full cursor-pointer items-center gap-3 rounded-xl border-0 px-2.5 py-2.5 text-left text-[var(--op-ink)] ${selected === x.id ? "bg-[var(--op-chip)]" : "bg-transparent hover:bg-[var(--op-panel)]"}`}>
           <span className="relative flex-none" title={x.can_reply ? "Reply window open" : undefined}>
             <Avatar name={label} size={46} />
             {x.can_reply && <span className="absolute right-0 bottom-0 size-3 rounded-full border-2 border-[var(--op-card)] bg-[#22A04B] box-content" />}
           </span>
           <span className="flex min-w-0 flex-1 flex-col gap-[3px]">
-            <span className="flex justify-between gap-2"><span className={`truncate text-sm ${x.unread_count ? "font-bold" : "font-semibold"}`}>{label}</span><span className={`flex-none text-xs ${x.unread_count ? "font-semibold text-[#C2410C]" : "text-[var(--op-muted)]"}`}>{when(x.last_activity_at)}</span></span>
-            <span className="flex items-center justify-between gap-2"><span className={`truncate text-[13px] ${x.unread_count ? "font-medium text-[var(--op-ink)]" : "text-[var(--op-muted)]"}`}>{x.content_unavailable ? "History temporarily unavailable" : x.preview || (x.phone ? `+${x.phone}` : "Reply unavailable for this identity")}</span>
+            <span className="flex justify-between gap-2"><span className={`truncate text-sm ${x.unread_count ? "font-bold" : "font-semibold"}`}>{(channelsUsed.length > 1 || x.channel !== "whatsapp") && <span className="mr-1.5 inline-flex align-[-2px]"><ChannelIcon channel={x.channel} /></span>}{label}</span><span className={`flex-none text-xs ${x.unread_count ? "font-semibold text-[#C2410C]" : "text-[var(--op-muted)]"}`}>{when(x.last_activity_at)}</span></span>
+            <span className="flex items-center justify-between gap-2"><span className={`truncate text-[13px] ${x.unread_count ? "font-medium text-[var(--op-ink)]" : "text-[var(--op-muted)]"}`}>{x.content_unavailable ? "History temporarily unavailable" : x.preview || (x.phone ? `+${x.phone}` : "")}</span>
               {x.unread_count > 0 && <span className="flex h-5 min-w-5 flex-none items-center justify-center rounded-full bg-[#C2410C] px-1.5 text-[11px] font-bold text-white">{x.unread_count}</span>}</span>
           </span>
         </button>; })}
@@ -478,7 +494,7 @@ function Inbox() {
             {c ? <Avatar name={name} size={44} /> : <Skeleton className="rounded-full" size={44} />}
             <div className="min-w-0">
               <div className="truncate text-base font-semibold tracking-[-0.01em]">{c ? name : <Skeleton className="my-1 h-4 w-40" />}</div>
-              {c && <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--op-muted)]">{c.phone && <span>+{c.phone}</span>}<Session key={c.id} c={c} /></div>}
+              {c && <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--op-muted)]">{c.phone && <span>+{c.phone}</span>}{accounts.length > 1 && <span className="flex min-w-0 items-center gap-1"><ChannelIcon channel={c.channel} size={12} /><span className="truncate">{accountLabel(c.account)}</span></span>}<Session key={c.id} c={c} /></div>}
             </div>
           </div>
           {c?.contact_id && <ContactButton contactId={c.contact_id} name={name} phone={c.phone} className="flex min-h-[38px] flex-none items-center gap-2 rounded-full border border-[var(--op-line-3)] bg-[var(--op-card)] px-2.5 text-[13px] font-semibold text-[var(--op-ink)] no-underline sm:px-3.5"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--op-ink)" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M9.5 5a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7zM3.5 19.5c.8-3.2 3.2-5 6-5s5.2 1.8 6 5" /></svg><span className="hidden sm:inline">View contact</span></ContactButton>}
@@ -508,16 +524,19 @@ function Inbox() {
             {m.state === "UNKNOWN" && <div className="text-xs text-amber-700"><p className="m-0">Meta may have received this message. It will not be sent again automatically.</p>{m.resent ? <p className="m-0 mt-1">Sent again</p> : m.content.type === "text" && m.resendable && (<button type="button" className="mt-1 cursor-pointer border-0 bg-transparent p-0 text-xs text-amber-700 underline" disabled={sending} onClick={async () => { if (await confirmAction("Send this message again?", "Meta may already have this message. Sending again can create a duplicate.", "Send again")) void submit(m); }}>Send again with duplicate risk</button>)}</div>}
           </div>}
           </Fragment>)}
-          {thread && thread.messages.length === 0 && thread.broadcasts.length === 0 && <p className="py-10 text-center text-sm text-[var(--wa-muted)]">No messages yet. Start with an approved template.</p>}
+          {thread && thread.messages.length === 0 && thread.broadcasts.length === 0 && <p className="py-10 text-center text-sm text-[var(--wa-muted)]">{c?.templates_enabled ? "No messages yet. Start with an approved template." : "No messages yet."}</p>}
         </div>
         {thread && !atBottom && <button type="button" onClick={() => scroll.current?.scrollTo({ top: scroll.current.scrollHeight, behavior: "smooth" })} className="relative z-10 -mt-12 mb-3 flex cursor-pointer items-center gap-1.5 self-center rounded-full border-0 bg-[var(--wa-bubble)] px-3.5 py-2 text-xs font-semibold text-[var(--wa-ink)] shadow-[0_2px_8px_rgba(11,20,26,0.25)]"><ArrowDown size={14} />Jump to latest{c && c.unread_count > 0 ? ` · ${c.unread_count} new` : ""}</button>}
         {thread && <div className="flex flex-col gap-2.5 bg-[var(--wa-bar)] px-3 py-2.5">
-          {!thread.conversation.replies_enabled && <p className="m-0 text-sm text-[var(--op-muted)]">Receiving is enabled. Replies await deployment rollout.</p>}
-          {!thread.conversation.phone && <p className="m-0 text-sm text-[var(--op-muted)]">This sender has no verified phone number. Replying is unavailable.</p>}
+          {thread.conversation.account.status !== "active" ? <p className="m-0 text-sm text-[var(--op-muted)]">{accountLabel(thread.conversation.account)} is {thread.conversation.account.status === "reconnect" ? "waiting to be reconnected in Settings" : "disconnected"}, so this chat can only be read.</p>
+            : thread.conversation.channel === "whatsapp" && !thread.conversation.phone ? null
+            : !thread.conversation.replies_enabled && <p className="m-0 text-sm text-[var(--op-muted)]">Receiving is enabled. Replies await deployment rollout.</p>}
+          {over && <p role="alert" className="m-0 text-sm text-destructive">This is too long for {CHANNEL_NAME[thread.conversation.channel] ?? "this channel"}. Send it in parts.</p>}
+          {thread.conversation.channel === "whatsapp" && !thread.conversation.phone && <p className="m-0 text-sm text-[var(--op-muted)]">This sender has no verified phone number. Replying is unavailable.</p>}
           {sendError && <p role="alert" className="m-0 text-sm text-destructive">{sendError}</p>}
           {quote && <div className="flex items-center justify-between rounded-xl bg-[var(--op-chip)] px-3 py-2 text-xs"><span className="truncate">Replying to: {quote.content.text}</span><button type="button" className="cursor-pointer border-0 bg-transparent" onClick={() => setQuote(null)} aria-label="Remove quote"><X size={14} /></button></div>}
           {asset && <p className="m-0 flex items-center justify-between rounded-xl bg-[var(--op-chip)] px-3 py-2 text-xs">Attachment: {asset.filename}<button type="button" className="cursor-pointer border-0 bg-transparent" onClick={() => setAsset(null)} aria-label="Remove attachment"><X size={14} /></button></p>}
-          {(pickTemplate || templateId || !thread.conversation.can_reply) && <TemplatePicker
+          {thread.conversation.templates_enabled && (pickTemplate || templateId || !thread.conversation.can_reply) && <TemplatePicker
             templates={templates} template={template} values={values} disabled={sending}
             required={!thread.conversation.can_reply}
             onPick={(id) => { setTemplateId(id); setValues(NO_VALUES); }}
@@ -526,8 +545,8 @@ function Inbox() {
           />}
           <div className="flex items-end gap-1">
             {thread.conversation.media_enabled && <label className={`flex size-10 flex-none items-center justify-center rounded-full ${attachOff ? "cursor-default opacity-40" : "cursor-pointer hover:bg-[var(--wa-code)]"} ${uploading ? "animate-pulse" : ""}`} title={uploading ? "Uploading…" : templateId ? "Attachments can't be sent with a template" : !thread.conversation.can_reply ? "Attachments need an open reply window" : "Attach file"}><input type="file" className="sr-only" disabled={attachOff || uploading || sending} onChange={(e) => { const file = e.target.files?.[0]; if (file) void attach(file); e.target.value = ""; }} /><span className="sr-only">Attach file</span><Paperclip size={21} className="text-[var(--wa-muted)]" /></label>}
-            <button type="button" aria-label="Use a template" aria-pressed={pickTemplate || !!templateId} onClick={() => { if (pickTemplate || templateId) { setTemplateId(""); setValues(NO_VALUES); setPickTemplate(false); } else setPickTemplate(true); }} className={`flex size-10 flex-none cursor-pointer items-center justify-center rounded-full border-0 ${pickTemplate || templateId ? "bg-[var(--wa-code)]" : "bg-transparent hover:bg-[var(--wa-code)]"}`}><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke={pickTemplate || templateId ? "var(--wa-send)" : "var(--wa-muted)"} strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M7.5 3.5h9a3 3 0 0 1 3 3v11a3 3 0 0 1-3 3h-9a3 3 0 0 1-3-3v-11a3 3 0 0 1 3-3zM8.5 8.5h7M8.5 12h7M8.5 15.5h4" /></svg></button>
-            {templateId ? <span className="flex min-h-10 flex-1 items-center rounded-[20px] bg-[var(--wa-input)] px-4 text-[14.5px] text-[var(--wa-muted)]">{templateReady ? "Template ready to send" : "Fill in the template values above"}</span> : !thread.conversation.can_reply ? <span className="flex min-h-10 flex-1 items-center rounded-[20px] bg-[var(--wa-input)] px-4 text-[14.5px] text-[var(--wa-muted)]">Choose a template above to message them</span> : <textarea aria-label="Reply text" placeholder="Type a message" rows={1} maxLength={4096} value={draft} disabled={sending} onChange={(e) => { setDraft(e.target.value); if (selected) drafts.current.set(selected, e.target.value); }} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && canSend) { e.preventDefault(); void submit(); } }} className="max-h-32 min-h-10 min-w-0 flex-1 resize-none border-0 rounded-[20px] bg-[var(--wa-input)] px-4 text-[14.5px] text-[var(--wa-ink)] py-[9px] leading-[22px] outline-none placeholder:text-[var(--wa-muted)] [field-sizing:content]" />}
+            {thread.conversation.templates_enabled && <button type="button" aria-label="Use a template" aria-pressed={pickTemplate || !!templateId} onClick={() => { if (pickTemplate || templateId) { setTemplateId(""); setValues(NO_VALUES); setPickTemplate(false); } else setPickTemplate(true); }} className={`flex size-10 flex-none cursor-pointer items-center justify-center rounded-full border-0 ${pickTemplate || templateId ? "bg-[var(--wa-code)]" : "bg-transparent hover:bg-[var(--wa-code)]"}`}><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke={pickTemplate || templateId ? "var(--wa-send)" : "var(--wa-muted)"} strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M7.5 3.5h9a3 3 0 0 1 3 3v11a3 3 0 0 1-3 3h-9a3 3 0 0 1-3-3v-11a3 3 0 0 1 3-3zM8.5 8.5h7M8.5 12h7M8.5 15.5h4" /></svg></button>}
+            {templateId ? <span className="flex min-h-10 flex-1 items-center rounded-[20px] bg-[var(--wa-input)] px-4 text-[14.5px] text-[var(--wa-muted)]">{templateReady ? "Template ready to send" : "Fill in the template values above"}</span> : !thread.conversation.can_reply ? <span className="flex min-h-10 flex-1 items-center rounded-[20px] bg-[var(--wa-input)] px-4 text-[14.5px] text-[var(--wa-muted)]">{thread.conversation.templates_enabled ? "Choose a template above to message them" : "Their last message was over 24 hours ago. You can reply once they write again."}</span> : <textarea aria-label="Reply text" placeholder="Type a message" rows={1} maxLength={thread.conversation.text_limit} value={draft} disabled={sending} onChange={(e) => { setDraft(e.target.value); if (selected) drafts.current.set(selected, e.target.value); }} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && canSend) { e.preventDefault(); void submit(); } }} className="max-h-32 min-h-10 min-w-0 flex-1 resize-none border-0 rounded-[20px] bg-[var(--wa-input)] px-4 text-[14.5px] text-[var(--wa-ink)] py-[9px] leading-[22px] outline-none placeholder:text-[var(--wa-muted)] [field-sizing:content]" />}
             <button type="button" aria-label={sending ? "Sending" : "Send"} disabled={!canSend} onClick={() => { void submit(); }} className="ml-1 flex size-10 flex-none cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--wa-send)] disabled:cursor-default disabled:opacity-40">{sending ? <LoaderCircle size={18} className="animate-spin text-white" /> : <Send size={18} className="text-white" />}</button>
           </div>
         </div>}
@@ -541,14 +560,16 @@ function Inbox() {
         {c.phone && <div className="text-[13px] text-[var(--op-muted)]">+{c.phone}</div>}
       </div>
       <div className="flex flex-col text-[13px]">
-        <div className="flex items-center gap-2.5 border-b border-[var(--op-line-2)] px-0.5 py-2.5"><span className="flex-1 text-[var(--op-muted)]">Reply window</span><span className={`font-semibold ${c.can_reply ? "text-[var(--op-ok)]" : "text-[var(--op-warn)]"}`}>{c.can_reply ? "Open" : "Template only"}</span></div>
+        <div className="flex items-center gap-2.5 border-b border-[var(--op-line-2)] px-0.5 py-2.5"><span className="flex-1 text-[var(--op-muted)]">Reply window</span><span className={`font-semibold ${c.can_reply ? "text-[var(--op-ok)]" : "text-[var(--op-warn)]"}`}>{c.can_reply ? "Open" : c.templates_enabled ? "Template only" : "Closed"}</span></div>
         <div className="flex items-center gap-2.5 border-b border-[var(--op-line-2)] px-0.5 py-2.5"><span className="flex-1 text-[var(--op-muted)]">Last message in</span><span className="font-medium">{c.last_inbound_at ? when(c.last_inbound_at) : "—"}</span></div>
-        <div className="flex items-center gap-2.5 px-0.5 py-2.5"><span className="flex-1 text-[var(--op-muted)]">Contact</span>{c.contact_id ? <Link to="/dashboard/contacts" search={{ q: c.phone ?? undefined }} className="font-semibold">In contacts</Link> : <span className="font-medium">Not saved</span>}</div>
+        <div className="flex items-center gap-2.5 px-0.5 py-2.5"><span className="flex-1 text-[var(--op-muted)]">Contact</span>{c.contact_id ? <Link to="/dashboard/contacts" search={{ q: c.phone ?? c.profile_name }} className="font-semibold">In contacts</Link> : <span className="font-medium">Not saved</span>}</div>
       </div>
       <ContactPanel contactId={c.contact_id} name={name} />
     </aside>}
   </div>;
 }
+
+const accountLabel = (a: Account) => (a.channel === "instagram" ? `@${a.name ?? a.external_id}` : a.name || CHANNEL_NAME[a.channel] || a.channel);
 
 // "9:18" today, "Yesterday", weekday this week, else a short date.
 function when(iso: string | null | undefined) {
@@ -629,7 +650,7 @@ function withRuns(items: Item[]) {
 // WhatsApp lets you reply freely for 24h after the customer's last message.
 function Session({ c }: { c: Conversation }) {
   const [now] = useState(Date.now); // ponytail: frozen per conversation open; the hour count is a hint, can_reply is the real gate.
-  if (!c.can_reply || !c.last_inbound_at) return <span className="rounded-md bg-[var(--op-warn-bg)] px-[7px] py-px font-semibold text-[var(--op-warn)] shadow-[inset_0_0_0_1px_var(--op-warn-line)]">Template required</span>;
+  if (!c.can_reply || !c.last_inbound_at) return <span className="rounded-md bg-[var(--op-warn-bg)] px-[7px] py-px font-semibold text-[var(--op-warn)] shadow-[inset_0_0_0_1px_var(--op-warn-line)]">{c.templates_enabled ? "Template required" : "Reply window closed"}</span>;
   const left = Math.max(1, Math.ceil(24 - (now - new Date(c.last_inbound_at).getTime()) / 3_600_000));
   return <span className="rounded-md bg-[var(--op-ok-bg)] px-[7px] py-px font-semibold text-[var(--op-ok)] shadow-[inset_0_0_0_1px_var(--op-ok-line)]">Session · {left}h left</span>;
 }
@@ -728,7 +749,7 @@ function TemplatePicker({ templates, template, values, disabled, required, onPic
 // Search saved contacts as you type, then open (or reuse) a conversation with one.
 function StartConversation({ onOpen }: { onOpen: (contactId: string) => Promise<void> }) {
   const [q, setQ] = useState("");
-  const [found, setFound] = useState<{ id: string; name: string; phone: { country_code: string; number: string } }[] | null>(null);
+  const [found, setFound] = useState<{ id: string; name: string; phone: { country_code: string; number: string } | null; instagram_username: string | null }[] | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -741,7 +762,7 @@ function StartConversation({ onOpen }: { onOpen: (contactId: string) => Promise<
     {error && <p role="alert" className="m-0 px-1 text-xs text-destructive">{error}</p>}
     {found?.map((x) => <button type="button" key={x.id} onClick={() => { setError(""); onOpen(x.id).catch((e: Error) => setError(e.message)); }} className="flex cursor-pointer items-center gap-2.5 rounded-xl border-0 bg-transparent px-1.5 py-1.5 text-left hover:bg-[var(--op-card)]">
       <Avatar name={x.name} size={30} />
-      <span className="flex min-w-0 flex-col"><span className="truncate text-[13px] font-semibold">{x.name}</span><span className="text-[11px] text-[var(--op-muted)]">+{[x.phone?.country_code, x.phone?.number].filter(Boolean).join(" ")}</span></span>
+      <span className="flex min-w-0 flex-col"><span className="truncate text-[13px] font-semibold">{x.name}</span><span className="text-[11px] text-[var(--op-muted)]">{x.phone ? `+${[x.phone.country_code, x.phone.number].filter(Boolean).join(" ")}` : x.instagram_username ? `@${x.instagram_username}` : ""}</span></span>
     </button>)}
     {found && !found.length && <p className="m-0 px-1 py-1 text-xs text-[var(--op-muted)]">No contacts match. Add them on the <Link to="/dashboard/contacts" className="font-semibold text-[#C2410C]">{CONTACTS_LABEL}</Link> page.</p>}
   </div>;

@@ -6,6 +6,8 @@ import { API } from "@/lib/api"
 import { Avatar, PageHeader, Skeleton, primaryBtn } from "@/components/op"
 
 import { Badge, ICON, Icon, Panel, PanelHead, SettingRow, ghostBtn } from "./-parts"
+import { InstagramSheet, type InstagramAccount } from "./-instagram-sheet"
+import { useNumbersManaged } from "@/ext/shell"
 import { DevicesSheet, devicesText, type Device } from "./-devices-sheet"
 import { BusinessSheet, addressText, zoneLabel } from "./-business-sheet"
 import { PasswordSheet } from "./-password-sheet"
@@ -16,8 +18,8 @@ import { WhatsAppSheet, problemOf, type Connection } from "./-whatsapp-sheet"
 export const Route = createFileRoute("/dashboard/settings/")({ component: Settings })
 
 type Allowance = { known: boolean; unlimited: boolean; limit: number | null; used: number }
-const SHEETS = ["profile", "password", "devices", "business", "tokens"]
-type Sheet = "profile" | "password" | "devices" | "business" | "tokens" | "whatsapp" | null
+const SHEETS = ["profile", "password", "devices", "business", "tokens", "instagram"]
+type Sheet = "profile" | "password" | "devices" | "business" | "tokens" | "whatsapp" | "instagram" | null
 
 const joined = (iso?: string) => (iso ? new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "")
 
@@ -61,6 +63,16 @@ function Settings() {
       })
       .catch(() => setDevicesFailed(true))
 
+  // Shown only where Instagram is switched on.
+  const managed = useNumbersManaged()
+  const [instagram, setInstagram] = useState<{ available: boolean; accounts: InstagramAccount[] } | null>(null)
+  const loadInstagram = () =>
+    fetch(`${API}/instagram/accounts`, { credentials: "include" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => d && setInstagram(d))
+      .catch(() => {})
+  const stale = instagram?.accounts.some((a) => a.status !== "active")
+
   const [tokens, setTokens] = useState<ApiToken[] | null>(null)
   const [scopes, setScopes] = useState<TokenScope[]>([])
   const [tokensFailed, setTokensFailed] = useState(false)
@@ -79,6 +91,7 @@ function Settings() {
     loadConnection()
     loadDevices()
     loadTokens()
+    loadInstagram()
     fetch(`${API}/broadcasts/allowance`, { credentials: "include" }).then((r) => (r.ok ? r.json() : null)).then(setRoom).catch(() => {})
   }, [])
 
@@ -221,6 +234,16 @@ function Settings() {
             action={conn && !conn.connected ? "Connect" : undefined}
             onClick={() => (conn?.connected ? setSheet("whatsapp") : navigate({ to: "/onboarding" }))}
           />
+          {instagram?.available && (
+            <SettingRow
+              icon={ICON.instagram}
+              title="Instagram"
+              value={instagram.accounts.map((a) => `@${a.username ?? a.external_id}`).join(", ") || "Not connected"}
+              badge={stale ? <Badge tone="warn">Reconnect</Badge> : undefined}
+              action={!instagram.accounts.length && !managed ? "Connect" : undefined}
+              onClick={() => setSheet("instagram")}
+            />
+          )}
         </Panel>
         <section aria-label="Account" className="flex min-w-0 flex-[1_1_300px] flex-col rounded-[22px] bg-[var(--op-chip)] px-[22px] pt-5 pb-2">
           <h2 className="m-0 pb-1.5 text-[17px] font-semibold tracking-[-0.01em]">Account</h2>
@@ -245,6 +268,7 @@ function Settings() {
       {sheet === "business" && <BusinessSheet user={user} onClose={close} />}
       {sheet === "devices" && devices && <DevicesSheet devices={devices} onChanged={loadDevices} onClose={close} />}
       {sheet === "tokens" && tokens && <TokensSheet tokens={tokens} scopes={scopes} onChanged={loadTokens} onClose={close} />}
+      {sheet === "instagram" && instagram?.available && <InstagramSheet accounts={instagram.accounts} readOnly={managed} onClose={close} onChanged={loadInstagram} />}
       {sheet === "whatsapp" && conn && <WhatsAppSheet conn={conn} onClose={close} onChanged={loadConnection} />}
     </div>
   )

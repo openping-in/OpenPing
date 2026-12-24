@@ -198,10 +198,10 @@ function GlobalSearch() {
           id: `c:${c.id}`, group: "Conversations", label: c.profile_name || c.phone || "Unknown", sub: c.phone ?? undefined,
           go: () => navigate({ to: "/dashboard/inbox", search: { c: c.id } }),
         })),
-        ...top<{ id: string; name: string; phone: { country_code: string; number: string } }>(contacts?.contacts).map((c) => ({
-          id: `p:${c.id}`, group: "Contacts", label: c.name, sub: `+${c.phone.country_code} ${c.phone.number}`,
+        ...top<{ id: string; name: string; phone: { country_code: string; number: string } | null; instagram_username: string | null }>(contacts?.contacts).map((c) => ({
+          id: `p:${c.id}`, group: "Contacts", label: c.name, sub: c.phone ? `+${c.phone.country_code} ${c.phone.number}` : c.instagram_username ? `@${c.instagram_username}` : undefined,
           // Contacts search matches stored digits, and a saved number may hold spaces or dashes.
-          go: () => navigate({ to: "/dashboard/contacts", search: { q: `${c.phone.country_code}${c.phone.number}`.replace(/\D/g, "") } }),
+          go: () => navigate({ to: "/dashboard/contacts", search: { q: c.phone ? `${c.phone.country_code}${c.phone.number}`.replace(/\D/g, "") : c.name } }),
         })),
         ...top(templates?.templates, (t) => matches(t.name, q)).map((t) => ({
           id: `t:${t.id}`, group: "Templates", label: t.name, go: () => navigate({ to: "/dashboard/templates", search: { t: t.id } }),

@@ -4,6 +4,11 @@ Status: **implementation inventory and remaining work**, checked against the rep
 
 The inbox is implemented, but implementation, rollout and live-provider verification are different things. Receiving/viewing is available when the application and workers run. Reply and media switches default to off. Outgoing reactions require separate version/account verification. The retained automated results use mocked or blocked Meta calls. A first live exchange on Meta's test number (inbound text/image, image download, quoted text reply, delivery and read acknowledgement) is recorded in [22.4](#224-live-account-exchange-20-october-2026); it does not certify templates, outgoing media, reactions or production capacity.
 
+> **Since 3.0 (channels), chats are stored differently** from what the storage sections below say. Message
+> text, status and reactions are in PostgreSQL's `messages` table, not ClickHouse; `conversations` replaced
+> `inbox_conversations` and `messages` replaced `inbox_message_keys`; contacts belong to the business, not a
+> WABA. See [Channels](channels.md). How sending, webhooks, media and live updates work is unchanged.
+
 This document describes **what the code currently does**, including its limits. The [earlier product specification](Messaging/inbox.md) describes the intended complete product; statements in that specification must not be mistaken for implemented behavior. The shorter [implementation and rollout note](Messaging/inbox-implementation.md) and [verification artifacts](Messaging/verification/inbox-validation-2026-10-20.json) provide supporting detail.
 
 ## Contents

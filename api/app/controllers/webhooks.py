@@ -56,14 +56,18 @@ def verify_signature(raw_body: bytes, signature_header: str | None, *, app_secre
         )
 
 
-async def receive_event(request: Request, session: AsyncSession) -> dict:
-    from app.workers.webhook_worker import publish
+async def read_body(request: Request) -> bytes:
     raw = bytearray()
     async for chunk in request.stream():
         raw.extend(chunk)
         if len(raw) > settings.webhook_max_bytes:
             raise HTTPException(413, "Webhook body exceeds configured limit")
-    body = bytes(raw)
+    return bytes(raw)
+
+
+async def receive_event(request: Request, session: AsyncSession) -> dict:
+    from app.workers.webhook_worker import publish
+    body = await read_body(request)
     waba, number, connection = await active_scope(session)
     if not waba or not number:
         raise HTTPException(503, "WhatsApp is not connected")

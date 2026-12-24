@@ -344,6 +344,10 @@ class BroadcastService:
                 after = ids[-1]
                 for contact_id, values in (await audience.fields(upload_id, ids)).items():
                     rows.setdefault(contact_id, values)
+        # Files imported on different numbers can hold one person twice, joined since then.
+        for old, kept in (await self.contacts.merged_into(list(rows))).items():
+            values = rows.pop(old)
+            rows.setdefault(kept, values)
         merged = await self.uploads.add_uncommitted(Upload(
             file_name=" + ".join(names) if len(names) <= 3 else f"{names[0]} + {len(names) - 1} more files",
             uploaded_by=owner_id, status="DONE",
