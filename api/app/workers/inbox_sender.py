@@ -1,11 +1,11 @@
 """Inbox replies: staged into the number's Redis waiting list, sent by the number's RabbitMQ consumer
 at most once each. Its state (queued, sending, Meta's outcome and statuses) is on its message row."""
-import json
 import logging
 from datetime import timedelta
 
 import httpx
 from fastapi import HTTPException
+from instagram_sdk import Instagram, InstagramError
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.repositories.contacts import ContactRepository
@@ -28,7 +28,6 @@ from app.services.inbox import active_scope, changed, scoped_conversation, show,
 from app.models.templates import utcnow
 from app.repositories.templates import TemplateRepository
 from app.services.templates import TemplateService, with_sample_media
-from app.core import instagram_client as instagram
 from app.core import whatsapp_client as whatsapp
 from app import channels
 
@@ -374,11 +373,11 @@ async def prepare_instagram(session, message, conversation):
 async def send_instagram(mid, account_id, payload, token, *, client=None):
     event, sent_id = {"status": "UNKNOWN"}, None
     try:
-        response = await instagram.send(token, account_id, payload, client=client)
+        response = await Instagram(token, account_id=account_id, client=client).send_message(payload)
         sent_id = response.get("message_id")
         # Instagram reports no delivery, only reads: what it accepted is sent.
         event = {"status": "SENT", "response": response}
-    except instagram.InstagramError as error:
+    except InstagramError as error:
         event = {"status": "FAILED" if error.refused else "UNKNOWN", "error": error.message, "response": {"error": error.payload}}
     async with AsyncSession(engine, expire_on_commit=False) as session:
         # A reaction gets no message ID of its own.

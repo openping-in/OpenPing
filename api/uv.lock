@@ -1035,6 +1035,18 @@ wheels = [
 ]
 
 [[package]]
+name = "openping-instagram"
+version = "0.1.0"
+source = { url = "https://github.com/openping-in/OpenPing-Instagram-SDK/archive/cc0beb57c5441de0bce41b97d6a9ac3d469efbaf.tar.gz", subdirectory = "python" }
+dependencies = [
+    { name = "httpx" },
+]
+sdist = { hash = "sha256:fd627396a5477ed429a4d00ac955f521d1bdcfb0e1ce23d54cac5b82e0994c96" }
+
+[package.metadata]
+requires-dist = [{ name = "httpx", specifier = ">=0.28.0" }]
+
+[[package]]
 name = "openping-oss"
 version = "0.1.0"
 source = { editable = "." }
@@ -1046,6 +1058,7 @@ dependencies = [
     { name = "cryptography" },
     { name = "fastapi" },
     { name = "httpx" },
+    { name = "openping-instagram" },
     { name = "openping-whatsapp" },
     { name = "openpyxl" },
     { name = "pillow" },
@@ -1070,6 +1083,7 @@ requires-dist = [
     { name = "cryptography", specifier = ">=50.0.2" },
     { name = "fastapi", specifier = ">=0.138.0" },
     { name = "httpx", specifier = ">=0.28.0" },
+    { name = "openping-instagram", url = "https://github.com/openping-in/OpenPing-Instagram-SDK/archive/cc0beb57c5441de0bce41b97d6a9ac3d469efbaf.tar.gz", subdirectory = "python" },
     { name = "openping-whatsapp", specifier = ">=0.2.1" },
     { name = "openpyxl", specifier = ">=3.1.5" },
     { name = "pillow", specifier = ">=11.3" },

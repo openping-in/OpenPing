@@ -3,7 +3,8 @@
 import logging
 from datetime import datetime, timezone
 
-from app.core import instagram_client as instagram
+from instagram_sdk import Instagram, InstagramError
+
 from app.models.channels import INSTAGRAM, ChannelAccount, InstagramConnection
 from app.models.contacts import Contact
 from app.models.inbox import Message
@@ -112,8 +113,8 @@ async def _meet(session, account, person) -> str:
     try:
         connection = await session.get(InstagramConnection, account.id)
         if connection:
-            known = await instagram.profile(connection.access_token, person)
-    except instagram.InstagramError as error:
+            known = await Instagram(connection.access_token).get_profile(person, timeout=5)
+    except InstagramError as error:
         logger.warning("Instagram profile not read: %s", error.message)
     username = str(known.get("username") or "") or None
     name = str(known.get("name") or username or "Instagram user")

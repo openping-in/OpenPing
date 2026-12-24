@@ -4,6 +4,7 @@ import asyncio
 from datetime import timedelta
 import logging
 
+from instagram_sdk import Instagram, InstagramError
 from sqlalchemy import or_
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -12,7 +13,6 @@ from app.core.db import engine
 from app.core.settings import settings
 from app.core import inbox_pending as pending
 from app.core import queue as send_queue
-from app.core import instagram_client as instagram
 from app.models.channels import INSTAGRAM, ChannelAccount, InstagramConnection
 from app.repositories.channels import ChannelRepository
 from app.repositories.inbox import InboxRepository
@@ -145,12 +145,12 @@ async def refresh_instagram_tokens():
             if connection is None or connection.updated_at >= now - timedelta(days=1):
                 continue
             try:
-                renewed = await instagram.refresh(connection.access_token)
+                renewed = await Instagram(connection.access_token).refresh_token()
                 connection.access_token = renewed["access_token"]
                 connection.token_expires_at = now + timedelta(seconds=int(renewed.get("expires_in") or 0) or 60 * 86400)
-            except instagram.InstagramError as error:
+            except InstagramError as error:
                 logger.warning("Instagram token of account %s not renewed: %s", account_id, error.message)
-                if error.token_dead or (connection.token_expires_at and connection.token_expires_at <= now):
+                if error.token_expired or (connection.token_expires_at and connection.token_expires_at <= now):
                     account = await session.get(ChannelAccount, account_id)
                     account.status = "reconnect"
                     session.add(account)

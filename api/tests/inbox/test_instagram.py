@@ -11,12 +11,12 @@ from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
 import httpx
+from instagram_sdk import Instagram, InstagramError
 from sqlalchemy import text
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core import inbox_pending as pending
-from app.core import instagram_client as meta
 from app.core.db import engine, init_db
 from app.core.settings import settings
 from app.main import app
@@ -71,8 +71,8 @@ async def run():
 
     calls, answers = [], {}
 
-    async def fake(method, path, token, *, client=None, timeout=20, **options):
-        calls.append((method, path.removeprefix(f"{meta.VERSION}/"), token, options))
+    async def fake(self, method, path, **options):
+        calls.append((method, path, self.access_token, options))
         name = path.rsplit("/", 1)[-1]
         answer = answers.get(name, answers.get("*"))
         if callable(answer):
@@ -96,7 +96,7 @@ async def run():
     wallet = AsyncMock()
     transport = httpx.ASGITransport(app=app)
     cookies = {settings.jwt_cookie_name: await login_cookie(actor)}
-    with patch.object(meta, "_call", fake), patch.object(ingress, "_send", queue), \
+    with patch.object(Instagram, "request", fake), patch.object(ingress, "_send", queue), \
             patch.object(sender.send_queue, "publish_replies", AsyncMock()), patch.object(hooks, "before_send", wallet):
         async with httpx.AsyncClient(transport=transport, base_url="https://api.example.test", cookies=cookies) as client:
             # -- switched off
@@ -107,7 +107,7 @@ async def run():
             settings.instagram_enabled = True
 
             # -- connecting
-            answers["me"] = meta.InstagramError("Bad token", status=400, code=190)
+            answers["me"] = InstagramError(400, {"error": {"message": "Bad token", "code": 190}})
             refused = await client.post("/instagram/accounts", json={"access_token": "bad", "app_secret": SECRET})
             check("a token Meta refuses isn't saved", refused.status_code == 400 and refused.json()["detail"] == "Bad token"
                   and not (await client.get("/instagram/accounts")).json()["accounts"])
@@ -116,7 +116,7 @@ async def run():
 
             async def picky(options):
                 tried.append(options["params"]["subscribed_fields"])
-                return meta.InstagramError("Unknown field", status=400) if "message_echoes" in tried[-1] else {"success": True}
+                return InstagramError(400, {"error": {"message": "Unknown field"}}) if "message_echoes" in tried[-1] else {"success": True}
 
             answers["subscribed_apps"] = picky
             connected = await client.post("/instagram/accounts", json={"access_token": "token-1", "app_secret": SECRET})
@@ -294,12 +294,12 @@ async def run():
             check("reading one marks the earlier ones read, not later ones",
                   (states["out1"], states["out2"], states["app1"]) == ("READ", "READ", "SENT"))
 
-            answers["messages"] = meta.InstagramError("Not allowed", status=400, code=10, payload={"error": {"message": "Not allowed"}})
+            answers["messages"] = InstagramError(400, {"error": {"message": "Not allowed", "code": 10}})
             await client.post(f"/inbox/conversations/{cid}/messages", json={"type": "text", "text": "refused"})
             await sender.send_replies(account["id"])
             failed = (await thread())[-1]
             check("a refusal shows as failed, with Meta's reason", failed["state"] == "FAILED" and "Not allowed" in str(failed["event"]["error"]))
-            answers["messages"] = meta.InstagramError("Instagram didn't answer")
+            answers["messages"] = InstagramError(502, {"error": {"message": "Could not reach Instagram"}}, retryable=False, maybe_sent=True)
             await client.post(f"/inbox/conversations/{cid}/messages", json={"type": "text", "text": "timeout"})
             calls.clear()
             await sender.send_replies(account["id"])
@@ -349,7 +349,7 @@ async def run():
                 fresh = await session.get(InstagramConnection, account["id"])
                 check("then it is renewed", fresh.access_token == "token-3" and fresh.token_expires_at > utcnow() + timedelta(days=59))
             await age(second["id"], updated_at=utcnow() - timedelta(days=2))
-            answers["refresh_access_token"] = meta.InstagramError("Expired", status=400, code=190)
+            answers["refresh_access_token"] = InstagramError(400, {"error": {"message": "Expired", "code": 190}})
             await jobs.refresh_instagram_tokens()
             status = {a["id"]: a["status"] for a in (await client.get("/instagram/accounts")).json()["accounts"]}
             check("a dead token asks to be reconnected", status == {account["id"]: "active", second["id"]: "reconnect"})

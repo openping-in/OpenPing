@@ -6,11 +6,11 @@ import logging
 import secrets
 
 from fastapi import HTTPException, Request, Response
+from instagram_sdk import Instagram, InstagramError
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.controllers.webhooks import read_body, verify_signature
-from app.core import instagram_client as instagram
 from app.core.settings import settings
 from app.dependencies import current_user_id
 from app.models.channels import INSTAGRAM, ChannelAccount, InstagramConnection
@@ -56,17 +56,17 @@ async def accounts(request: Request, session: AsyncSession) -> dict:
 async def connect(request: Request, body: InstagramConnect, session: AsyncSession) -> dict:
     await _require(session)
     try:
-        me = await instagram.me(body.access_token)
+        me = await Instagram(body.access_token).me()
         external_id = str(me.get("user_id") or "")
         if not external_id:
-            raise instagram.InstagramError("This token isn't an Instagram professional account's", status=400)
+            raise HTTPException(400, "This token isn't an Instagram professional account's")
         # Before anything is changed at Meta: another organization's account stays theirs.
         channels = ChannelRepository(session)
         existing = await channels.owner(INSTAGRAM, external_id)
         if existing is not None and existing != hooks.current_org():
             raise HTTPException(409, "This Instagram account is connected to another workspace")
-        await instagram.subscribe(body.access_token, external_id)
-    except instagram.InstagramError as error:
+        await Instagram(body.access_token, account_id=external_id).subscribe()
+    except InstagramError as error:
         raise HTTPException(400 if error.refused else 502, error.message) from error
     account = await channels.ensure(INSTAGRAM, external_id, hooks.current_org(), name=me.get("username"), status="active",
                                     connected_by=current_user_id(request))
@@ -99,8 +99,8 @@ async def disconnect(account_id: str, session: AsyncSession) -> dict:
     await session.commit()
     if token:
         try:
-            await instagram.unsubscribe(token, external_id)
-        except instagram.InstagramError as error:
+            await Instagram(token, account_id=external_id).unsubscribe()
+        except InstagramError as error:
             logger.warning("Instagram account %s not unsubscribed: %s", account_id, error.message)
     return {"disconnected": True}
 
