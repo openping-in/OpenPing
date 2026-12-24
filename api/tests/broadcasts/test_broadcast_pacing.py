@@ -46,7 +46,7 @@ async def run() -> int:
 
     async with AsyncSession(engine) as session:
         contacts = [Contact(name=f"Pace {i}", phone={"country_code": "91", "number": f"6{int(RUN, 16) % 10**5:05d}{i:04d}"},
-                            created_by=owner_id, waba_id=settings.meta_waba_id or None) for i in range(N)]
+                            created_by=owner_id) for i in range(N)]
         session.add_all(contacts)
         await session.flush()
         ids = [c.id for c in contacts]

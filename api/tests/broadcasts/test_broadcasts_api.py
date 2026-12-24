@@ -1241,7 +1241,6 @@ async def seed() -> tuple[int, int, list[int]]:
                 name=name,
                 phone={"country_code": country, "number": number},
                 created_by=user_id,
-                waba_id=settings.meta_waba_id or None,  # where startup puts them once a WABA is connected
             )
             for name, country, number in CONTACTS
         ]

@@ -56,6 +56,7 @@ async def handle(job: dict) -> None:
     if org_id is None:  # queued before contacts belonged to an organization
         async with AsyncSession(engine) as session:
             org_id = await hooks.org_of_waba(session, job.get("waba"))
+        job = {**job, "org": org_id}
     await import_batch(job["upload_id"], job["batch"], job["rows"], job["headers"], job["mapping"], org_id, job)
 
 
