@@ -41,6 +41,7 @@ function Developers() {
   return (
     <div className="flex flex-1 flex-col gap-4 px-6 pt-[26px] pb-6 max-sm:px-4 max-sm:pt-5">
       <PageHeader title="Developers" subtitle="Let your own software send WhatsApp messages.">
+        <a href={`https://openping.in/docs/${tab === "sdks" ? "api" : "send-api"}`} target="_blank" rel="noreferrer" className={outlineBtn}>Read the docs</a>
         <button type="button" onClick={() => show("tokens")} className={outlineBtn}>Access tokens</button>
       </PageHeader>
       <div className="self-start">
