@@ -72,7 +72,7 @@ function Overview() {
             New campaign
           </Link>
         )}
-        {can("contacts.import") && <Link to="/dashboard/contacts" className={outlineBtn}>Import contacts</Link>}
+        {can("contacts.import") && <Link to="/dashboard/contacts" search={{ open: "import" }} className={outlineBtn}>Import contacts</Link>}
       </PageHeader>
 
       {error && <p role="alert" className="m-0 rounded-xl bg-red-50 p-3 text-sm text-red-800">{error}</p>}
@@ -172,7 +172,7 @@ function Overview() {
               <div className="op-display mt-1.5 text-[25px] leading-[1.15] font-semibold tracking-[-0.03em] text-[var(--op-rust-2)]">Nothing scheduled</div>
               <div className="text-[13px] text-[var(--op-muted)]">{rows ? "Schedule a campaign and it shows up here." : <Skeleton className="h-3.5 w-56" />}</div>
               <div className="flex-1" />
-              <Link to="/dashboard/broadcasts/new" className="flex min-h-12 items-center justify-center rounded-full bg-[#C2410C] text-[15px] font-semibold text-white no-underline">New campaign</Link>
+              {can("broadcasts.create") && <Link to="/dashboard/broadcasts/new" className="flex min-h-12 items-center justify-center rounded-full bg-[#C2410C] text-[15px] font-semibold text-white no-underline">New campaign</Link>}
             </>
           )}
         </section>

@@ -199,7 +199,7 @@ function OnboardingPage() {
       {step === "intro" && (
         <div className="flex flex-col gap-4 text-sm leading-relaxed text-[var(--op-ink-2)]">
           <p className="m-0">{signup ? "Or connect by hand. " : ""}Have these four things ready from the Meta developer dashboard:</p>
-          <ol className="m-0 flex flex-col gap-3 pl-5">
+          <ol className="m-0 flex list-decimal flex-col gap-3 pl-5">
             <li>
               <b className="text-[var(--op-ink)]">Access token</b>: create a <i>System User</i> in Business Manager and generate a permanent token with{" "}
               <code className={code}>whatsapp_business_management</code> and <code className={code}>whatsapp_business_messaging</code>. The temporary
@@ -212,7 +212,7 @@ function OnboardingPage() {
               <b className="text-[var(--op-ink)]">Phone number ID</b>: the number you will send from, on the same page.
             </li>
             <li>
-              <b className="text-[var(--op-ink)]">App secret</b>: App settings → Basic. OpenPing uses it to verify that webhooks really come from Meta.
+              <b className="text-[var(--op-ink)]">App secret</b>: App settings → Basic. OpenPing uses it to check that updates really come from Meta.
             </li>
           </ol>
           <button type="button" onClick={() => setStep("credentials")} className={`${authPrimary} mt-2 sm:w-auto sm:self-start`}>
@@ -228,10 +228,10 @@ function OnboardingPage() {
               Currently connected: {connection.display_phone_number ?? connection.phone_number_id} (token {connection.token_hint}). Submitting replaces it.
             </p>
           )}
-          <Field id="access_token" label="Access token" type="password" value={form.access_token} onChange={set("access_token")} />
-          <Field id="waba_id" label="WhatsApp Business Account ID" value={form.waba_id} onChange={set("waba_id")} />
-          <Field id="phone_number_id" label="Phone number ID" value={form.phone_number_id} onChange={set("phone_number_id")} />
-          <Field id="app_secret" label="App secret" type="password" value={form.app_secret} onChange={set("app_secret")} />
+          <Field id="access_token" label="Access token" hint="The permanent token you generated for your System User." type="password" value={form.access_token} onChange={set("access_token")} />
+          <Field id="waba_id" label="WhatsApp Business Account ID" hint="Numbers only. In Meta: WhatsApp → API Setup." value={form.waba_id} onChange={set("waba_id")} />
+          <Field id="phone_number_id" label="Phone number ID" hint="Not the phone number itself. It is shown under the number on the same page." value={form.phone_number_id} onChange={set("phone_number_id")} />
+          <Field id="app_secret" label="App secret" hint="In Meta: App settings → Basic." type="password" value={form.app_secret} onChange={set("app_secret")} />
           {error && <p role="alert" className="m-0 rounded-xl bg-[var(--op-bad-bg)] px-3 py-2 text-sm text-[var(--op-bad)]">{error}</p>}
           <div className="mt-2 flex gap-2">
             <button type="button" onClick={() => setStep("intro")} className={`${authSecondary} w-auto! flex-none`}>
@@ -261,9 +261,17 @@ function OnboardingPage() {
           <p className="m-0 text-[var(--op-muted)]">
             Meta needs to reach that URL over the public internet. When running locally, expose the API with a tunnel first.
           </p>
-          <button type="button" onClick={() => navigate({ to: "/dashboard" })} className={`${authPrimary} mt-2 sm:w-auto sm:self-start`}>
-            Go to dashboard
-          </button>
+          <p className="m-0">
+            Next, write a message template. Meta has to approve one before you can start a chat or send a campaign.
+          </p>
+          <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+            <button type="button" onClick={() => navigate({ to: "/dashboard/templates/new" })} className={`${authPrimary} sm:w-auto`}>
+              Create your first template
+            </button>
+            <button type="button" onClick={() => navigate({ to: "/dashboard" })} className={`${authSecondary} sm:w-auto!`}>
+              Go to dashboard
+            </button>
+          </div>
         </div>
       )}
     </AuthLayout>
@@ -276,17 +284,20 @@ function Field({
   value,
   onChange,
   type = "text",
+  hint,
 }: {
   id: string;
   label: string;
   value: string;
   onChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
   type?: string;
+  hint: string;
 }) {
   return (
     <label htmlFor={id} className={authLabel}>
       {label}
-      <input id={id} type={type} value={value} onChange={onChange} required autoComplete="off" className={authInput} />
+      <input id={id} type={type} value={value} onChange={onChange} required autoComplete="off" aria-describedby={`${id}-help`} className={authInput} />
+      <span id={`${id}-help`} className="text-xs font-normal text-[var(--op-muted)]">{hint}</span>
     </label>
   );
 }
