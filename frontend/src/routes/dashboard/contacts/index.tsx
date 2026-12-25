@@ -6,7 +6,7 @@ import { formatError } from "@/lib/api-error";
 import { toast } from "sonner";
 import { PageHeader, PlusDisc, Skeleton, SkeletonRows, Soon, card, outlineBtn, primaryBtn } from "@/components/op";
 import { CountryPicker } from "@/components/country-picker";
-import { COUNTRIES } from "@/lib/countries";
+import { INDIA } from "@/lib/countries";
 import { ContactsTable } from "./-contacts-table";
 import { ImportContacts } from "./-import-contacts";
 
@@ -105,7 +105,6 @@ function ContactsPage() {
   );
 }
 
-const INDIA = COUNTRIES.find((c) => c.iso === "IN")!;
 
 function AddContact({ onAdded, onClose }: { onAdded: () => void; onClose: () => void }) {
   const [name, setName] = useState("");

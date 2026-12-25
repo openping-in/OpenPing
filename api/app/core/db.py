@@ -203,6 +203,7 @@ _COLUMN_ADDITIONS = (
         END IF;
     END $$;
     """,
+    "ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS country_code VARCHAR",
     # Templates imported from Meta have no local creator, and visibility is
     # scoped by waba_id rather than by owner. Naturally idempotent.
     "ALTER TABLE templates ALTER COLUMN owner_id DROP NOT NULL",

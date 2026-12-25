@@ -161,10 +161,10 @@ def sample_link(stored: dict | None) -> str:
 
 def media_missing(stored: dict | None, variables: dict | None) -> bool:
     """The template's header needs a file and there is neither an uploaded one nor a sample."""
-    media_id = ((variables or {}).get("header") or {}).get("media_id")
+    header = (variables or {}).get("header") or {}
     return (
         required_variables(stored)["header"]["media"]
-        and not str(media_id or "").strip()
+        and not str(header.get("media_id") or header.get("link") or "").strip()
         and not sample_link(stored)
     )
 
@@ -258,9 +258,13 @@ def build_components(
     elif header_format in MEDIA_FORMATS:
         kind = MEDIA_FORMATS[header_format]
         media_id = str(header_vars.get("media_id") or "").strip()
-        if not media_id and not sample_link(stored):
+        # Meta downloads a link itself; the server never fetches it.
+        link = str(header_vars.get("link") or "").strip() or sample_link(stored)
+        if not media_id and not link:
             raise MissingValue(f"{kind} header needs an uploaded file")
-        media = {"id": media_id} if media_id else {"link": sample_link(stored)}
+        if not media_id and not link.startswith("https://"):
+            raise MissingValue("The file link must start with https://")
+        media = {"id": media_id} if media_id else {"link": link}
         if kind == "document":
             media["filename"] = header_vars.get("filename") or "document.pdf"
         components.append({"type": "header", "parameters": [{"type": kind, kind: media}]})

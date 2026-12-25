@@ -1,4 +1,4 @@
-"""Keep webhook handshake credentials out of Uvicorn's request logs."""
+"""Keep credentials, and what GET /send sends to whom, out of Uvicorn's request logs."""
 
 import logging
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -13,6 +13,9 @@ class RedactQuerySecrets(logging.Filter):
         if not isinstance(path, str) or "?" not in path:
             return True
         parts = urlsplit(path)
+        if parts.path.startswith("/send"):
+            record.args = (*record.args[:2], f"{parts.path}?REDACTED", *record.args[3:])
+            return True
         parameters = parse_qsl(parts.query, keep_blank_values=True)
         sensitive = {"hub.verify_token", "hub_verify_token", "access_token", "token"}
         if any(key.lower() in sensitive for key, _ in parameters):

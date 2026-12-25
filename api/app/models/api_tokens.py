@@ -23,6 +23,8 @@ class ApiToken(SQLModel, table=True):
     hint: str
     # What it may do: keys from core/token_scopes.py.
     scopes: list = Field(sa_column=Column(JSONB, nullable=False))
+    # Dialing code POST /send adds to a number written without one. None: numbers must carry their own.
+    country_code: Optional[str] = None
     expires_at: Optional[datetime] = Field(default=None, sa_column=Column(DateTime(timezone=True)))
     last_used_at: Optional[datetime] = Field(default=None, sa_column=Column(DateTime(timezone=True)))
     created_at: datetime = Field(default_factory=utcnow, sa_column=Column(DateTime(timezone=True), nullable=False))

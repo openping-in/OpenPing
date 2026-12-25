@@ -10,14 +10,13 @@ import { DevicesSheet, devicesText, type Device } from "./-devices-sheet"
 import { BusinessSheet, addressText, zoneLabel } from "./-business-sheet"
 import { PasswordSheet } from "./-password-sheet"
 import { ProfileSheet, phoneText } from "./-profile-sheet"
-import { ApiPanel, TokensSheet, type ApiToken, type TokenScope } from "./-tokens-sheet"
 import { WhatsAppSheet, problemOf, type Connection } from "./-whatsapp-sheet"
 
 export const Route = createFileRoute("/dashboard/settings/")({ component: Settings })
 
 type Allowance = { known: boolean; unlimited: boolean; limit: number | null; used: number }
-const SHEETS = ["profile", "password", "devices", "business", "tokens"]
-type Sheet = "profile" | "password" | "devices" | "business" | "tokens" | "whatsapp" | null
+const SHEETS = ["profile", "password", "devices", "business"]
+type Sheet = "profile" | "password" | "devices" | "business" | "whatsapp" | null
 
 const joined = (iso?: string) => (iso ? new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "")
 
@@ -61,24 +60,9 @@ function Settings() {
       })
       .catch(() => setDevicesFailed(true))
 
-  const [tokens, setTokens] = useState<ApiToken[] | null>(null)
-  const [scopes, setScopes] = useState<TokenScope[]>([])
-  const [tokensFailed, setTokensFailed] = useState(false)
-  const loadTokens = () =>
-    fetch(`${API}/auth/tokens`, { credentials: "include" })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        setTokensFailed(!d)
-        if (!d) return
-        setTokens(d.tokens)
-        setScopes(d.scopes)
-      })
-      .catch(() => setTokensFailed(true))
-
   useEffect(() => {
     loadConnection()
     loadDevices()
-    loadTokens()
     fetch(`${API}/broadcasts/allowance`, { credentials: "include" }).then((r) => (r.ok ? r.json() : null)).then(setRoom).catch(() => {})
   }, [])
 
@@ -206,8 +190,6 @@ function Settings() {
           <SettingRow icon={ICON.pin} title="Address" value={addressText(user.address) || "Not added"} />
           <SettingRow icon={ICON.clock} title="Time zone" value={user.timezone ? zoneLabel(user.timezone) : "Not set"} />
         </Panel>
-
-        <ApiPanel tokens={tokens} failed={tokensFailed} onOpen={() => setSheet("tokens")} />
       </div>
 
       <div className="flex flex-wrap items-stretch gap-3.5">
@@ -244,7 +226,6 @@ function Settings() {
       {sheet === "password" && <PasswordSheet onClose={close} onChanged={loadDevices} />}
       {sheet === "business" && <BusinessSheet user={user} onClose={close} />}
       {sheet === "devices" && devices && <DevicesSheet devices={devices} onChanged={loadDevices} onClose={close} />}
-      {sheet === "tokens" && tokens && <TokensSheet tokens={tokens} scopes={scopes} onChanged={loadTokens} onClose={close} />}
       {sheet === "whatsapp" && conn && <WhatsAppSheet conn={conn} onClose={close} onChanged={loadConnection} />}
     </div>
   )

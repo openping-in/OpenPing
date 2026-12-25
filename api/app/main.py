@@ -26,6 +26,7 @@ from app.services.contacts import ContactService
 from app.middlewares.auth import AuthenticationMiddleware
 from app.middlewares.access_logging import RedactQuerySecrets
 from app.middlewares.upload_guard import UploadGuard
+from app.routers.send import router as send_router
 from app.routers.templates import router as templates_router
 from app.workers import upload_importer
 from app.routers.uploads import router as uploads_router
@@ -88,6 +89,7 @@ app.include_router(auth_router)
 app.include_router(broadcasts_router)
 app.include_router(contacts_router)
 app.include_router(flows_router)
+app.include_router(send_router)
 app.include_router(templates_router)
 app.include_router(uploads_router)
 app.include_router(webhooks_router)

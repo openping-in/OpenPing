@@ -148,7 +148,7 @@ async def with_sample_media(template: Template, variables: dict | None, phone_nu
     header = variables.get("header") or {}
     stored = template.components or {}
     fmt = (stored.get("header") or {}).get("format")
-    if fmt not in MEDIA_FORMATS or str(header.get("media_id") or "").strip():
+    if fmt not in MEDIA_FORMATS or str(header.get("media_id") or header.get("link") or "").strip():
         return variables
     # The stored link is signed and expires; Meta re-signs it on every read.
     if template.meta_template_id:
