@@ -5,23 +5,24 @@ import { confirmAction } from "@/components/op"
 import { Checkbox } from "@/components/ui/checkbox"
 import { API } from "@/lib/api"
 import { formatError } from "@/lib/api-error"
+import { INDIA } from "@/lib/countries"
 
-import { CopyRow } from "./-whatsapp-sheet"
-import { Field, FormCard, Icon, Panel, PanelHead, SettingRow, Sheet, SheetSave, field, ghostBtn, sheetCancelBtn } from "./-parts"
+import { CopyRow } from "../settings/-whatsapp-sheet"
+import { Field, FormCard, Icon, Sheet, SheetSave, field, ghostBtn, sheetCancelBtn } from "../settings/-parts"
+import { CodePicker } from "./-parts"
 
 export type ApiToken = {
   id: string
   name: string
   hint: string
   scopes: string[]
+  country_code: string | null
   expires_at: string | null
   last_used_at: string | null
   created_at: string
 }
 
 export type TokenScope = { key: string; label: string; description: string }
-
-export const SDKS = ["Python", "TypeScript", "Rust", "Go", "PHP"]
 
 const KEY = "M7.5 10a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11zM11.4 11.6 21 2M15.5 7.5l3 3L22 7l-3-3"
 
@@ -34,48 +35,14 @@ const EXPIRY = [
 
 const day = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })
 const expired = (t: ApiToken) => !!t.expires_at && new Date(t.expires_at).getTime() <= Date.now()
-export const tokensText = (tokens: ApiToken[]) => {
-  const live = tokens.filter((t) => !expired(t)).length
-  return live ? `${live} active · create or revoke` : "None yet · create one"
-}
-
-function SdkChips() {
-  return (
-    <span className="flex flex-wrap gap-1.5">
-      {SDKS.map((sdk) => (
-        <span key={sdk} className="rounded-md bg-[var(--op-chip)] px-2 py-0.5 text-[11px] font-semibold text-[var(--op-ink-2)] shadow-[inset_0_0_0_1px_var(--op-line-4)]">{sdk}</span>
-      ))}
-    </span>
-  )
-}
-
-// The narrow card beside Business: what the SDKs are and how many tokens exist.
-export function ApiPanel({ tokens, failed, onOpen }: { tokens: ApiToken[] | null; failed: boolean; onOpen: () => void }) {
-  return (
-    <Panel label="API and SDKs" className="flex-[1_1_300px]">
-      <PanelHead title="API and SDKs" sub="Send messages and manage contacts from your own code." />
-      <div className="flex flex-col gap-2 border-t border-[var(--op-line-2)] py-3">
-        <span className="text-xs text-[var(--op-muted)]">Official SDKs</span>
-        <SdkChips />
-      </div>
-      <SettingRow
-        stack
-        icon={KEY}
-        title="Personal access tokens"
-        value={tokens ? tokensText(tokens) : failed ? "Couldn’t check" : "Checking…"}
-        onClick={onOpen}
-      />
-      <span className="flex-1" />
-      <p className="m-0 border-t border-[var(--op-line-2)] py-3 text-xs leading-[1.45] text-[var(--op-muted)]">A token acts as you, within the access you give it. Keep it as secret as your password.</p>
-    </Panel>
-  )
-}
 
 export function TokensSheet({ tokens, scopes, onChanged, onClose }: { tokens: ApiToken[]; scopes: TokenScope[]; onChanged: () => Promise<void>; onClose: () => void }) {
   const [name, setName] = useState("")
   const [picked, setPicked] = useState<string[]>([])
   const [days, setDays] = useState<number | null>(90)
+  const [country, setCountry] = useState(INDIA)
   const [busy, setBusy] = useState<string | null>(null)
+  const sends = picked.includes("send")
   // The new token, shown this once: the server keeps only its hash.
   const [made, setMade] = useState<{ name: string; token: string } | null>(null)
   const [error, setError] = useState("")
@@ -95,7 +62,7 @@ export function TokensSheet({ tokens, scopes, onChanged, onClose }: { tokens: Ap
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify({ name: name.trim(), scopes: picked, expires_in_days: days }),
+        body: JSON.stringify({ name: name.trim(), scopes: picked, expires_in_days: days, country_code: sends ? country.dial : null }),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) {
@@ -174,6 +141,12 @@ export function TokensSheet({ tokens, scopes, onChanged, onClose }: { tokens: Ap
             </label>
           ))}
         </div>
+        {sends && (
+          <div className="col-span-2 flex flex-col gap-1.5">
+            <CodePicker country={country} onPick={setCountry} input={`${field} cursor-pointer`} labelCls="flex flex-col gap-1.5 text-xs font-semibold text-[var(--op-ink-2)]" />
+            <span className="text-xs leading-snug text-[var(--op-muted)]">Added to phone numbers sent without one.</span>
+          </div>
+        )}
         <Field label="Expires" span2>
           <div role="radiogroup" aria-label="Expires" className="flex flex-wrap self-start rounded-full bg-[var(--op-field)] p-[3px] shadow-[inset_0_1px_2px_rgba(20,20,20,0.06)]">
             {EXPIRY.map((o) => (
@@ -207,7 +180,7 @@ export function TokensSheet({ tokens, scopes, onChanged, onClose }: { tokens: Ap
                   {" · "}{t.last_used_at ? `used ${day(t.last_used_at)}` : "never used"}
                   {" · "}{!t.expires_at ? "never expires" : expired(t) ? "expired" : `expires ${day(t.expires_at)}`}
                 </span>
-                <span className="text-xs leading-[1.45] text-[var(--op-muted)]">{t.scopes.map(label).join(", ") || "No access"}</span>
+                <span className="text-xs leading-[1.45] text-[var(--op-muted)]">{t.scopes.map(label).join(", ") || "No access"}{t.country_code && ` · adds +${t.country_code}`}</span>
               </span>
               <button type="button" disabled={busy !== null} onClick={() => revoke(t)} className={ghostBtn}>Revoke</button>
             </li>
@@ -215,13 +188,9 @@ export function TokensSheet({ tokens, scopes, onChanged, onClose }: { tokens: Ap
         </ul>
       )}
 
-      <div className="flex flex-col gap-2">
-        <span className="text-xs font-semibold text-[var(--op-ink-2)]">Use it with any of our SDKs</span>
-        <SdkChips />
-        <span className="text-xs leading-[1.45] text-[var(--op-muted)]">
-          Or call the API yourself with the header <code className="rounded bg-[var(--op-chip)] px-1 font-mono">Authorization: Bearer op_pat_…</code>. A token can do only what you pick above. Changing your password doesn’t revoke it; revoke it here.
-        </span>
-      </div>
+      <p className="m-0 text-xs leading-[1.45] text-[var(--op-muted)]">
+        Use it with our SDKs, or call the API yourself with the header <code className="rounded bg-[var(--op-chip)] px-1 font-mono">Authorization: Bearer op_pat_…</code>. A token can do only what you pick above. Changing your password doesn’t revoke it; revoke it here.
+      </p>
     </Sheet>
   )
 }
