@@ -2,7 +2,7 @@
 
 Status: **implementation inventory and remaining work**, checked against the repository on **20 October 2026**. This is the detailed inbox companion to [How broadcasts work](broadcast.md).
 
-The inbox is implemented, but implementation, rollout and live-provider verification are different things. Receiving/viewing is available when the application and workers run. Reply and media switches default to off. Outgoing reactions require separate version/account verification. The retained automated results use mocked or blocked Meta calls. A first live exchange on Meta's test number (inbound text/image, image download, quoted text reply, delivery and read acknowledgement) is recorded in [22.4](#224-live-account-exchange-20-october-2026); it does not certify templates, outgoing media, reactions or production capacity.
+The inbox is implemented, but implementation, rollout and live-provider verification are different things. Receiving/viewing is available when the application and workers run. Replies are always on; the media switch defaults to off. Outgoing reactions require separate version/account verification. The retained automated results use mocked or blocked Meta calls. A first live exchange on Meta's test number (inbound text/image, image download, quoted text reply, delivery and read acknowledgement) is recorded in [22.4](#224-live-account-exchange-20-october-2026); it does not certify templates, outgoing media, reactions or production capacity.
 
 This document describes **what the code currently does**, including its limits. The [earlier product specification](Messaging/inbox.md) describes the intended complete product; statements in that specification must not be mistaken for implemented behavior. The shorter [implementation and rollout note](Messaging/inbox-implementation.md) and [verification artifacts](Messaging/verification/inbox-validation-2026-10-20.json) provide supporting detail.
 
@@ -45,7 +45,7 @@ All logged-in users share the active business number's conversations and its loc
 | Phone-less senders | Keep their opaque sender string and message with no invented contact number | Outbound opaque addressing is rejected |
 | Other inbound content | Media metadata, buttons, interactive responses, location, contact-card/order/system summaries and unknown-type placeholders | Many structured types have a summary rather than a full interactive renderer |
 | Shared unread | Transactional display sequence, shared read watermark and unread counter | There is no per-agent unread state or assignment workflow |
-| Text/template replies | Staged content, a Redis waiting list and a `sending` marker before each Meta call | `INBOX_REPLIES_ENABLED=false` by default; live validation remains required |
+| Text/template replies | Staged content, a Redis waiting list and a `sending` marker before each Meta call | Always on; live validation remains required |
 | Reply permission | Active sender, suppression, local 24-hour window and template checks | This is an application gate, not a complete consent/pricing/capability engine |
 | Delivery | Separate accepted/sent/delivered/read/failed/unknown states; statuses matched by callback data or provider ID | Not every possible provider status has a dedicated UI state |
 | Scheduling | Shared PostgreSQL sender turn and in-memory pacing; bounded broadcast turns | Tests use the same budget but are still synchronous, rather than queued inbox replies |
@@ -638,7 +638,7 @@ flowchart LR
     T --> D
 ```
 
-Each broadcast workflow step (`send_chunk`) is one slice. A normal slice is bounded by `min(BROADCAST_CHUNK_SIZE, max(1, int(rate × INBOX_BROADCAST_SLICE_SECONDS)))` messages (chunk size default 500). At the default one-second target and standard budget that is 72 messages. Before a campaign slice it sends the number's waiting inbox replies when replies are enabled.
+Each broadcast workflow step (`send_chunk`) is one slice. A normal slice is bounded by `min(BROADCAST_CHUNK_SIZE, max(1, int(rate × INBOX_BROADCAST_SLICE_SECONDS)))` messages (chunk size default 500). At the default one-second target and standard budget that is 72 messages. Before a campaign slice it sends the number's waiting inbox replies.
 
 This is a **message-count bound**, not a guaranteed one-second wall-clock latency. Provider latency, database work and retry batches can stretch the turn; existing retry batches can include up to 500 entries. The retained smoke test is evidence for one workload, not a universal interactive latency guarantee.
 
@@ -826,7 +826,7 @@ Starting a conversation currently offers only the first 100 shared contacts. Tem
 
 ### 17.2 Composer
 
-When enabled, the composer supports text in the local service window, approved-template fallback, an attachment picker, quoted replies and the gated reaction action. Server-side validation remains authoritative even when a control looks available.
+The composer supports text in the local service window, approved-template fallback, an attachment picker, quoted replies and the gated reaction action. Server-side validation remains authoritative even when a control looks available.
 
 Text drafts and pending request/key pairs live in component `useRef` maps by conversation. Network retry reuses the frozen request/key and prevents editing that pending submission until retry/discard. Quote/template/asset selections are not all preserved consistently when changing conversations, and a reload loses these maps.
 
@@ -981,7 +981,6 @@ See [the API environment example](../api/.env.example) and [settings](../api/app
 | `META_WEBHOOK_VERIFY_TOKEN` | Secret | Subscription handshake |
 | `META_GRAPH_VERSION` | `v21.0` | Implemented Graph version; validate before changing |
 | `INBOX_CONTACT_ACTOR_ID` | Unset | Existing user to attribute auto-created contacts in environment mode; without it, environment-mode senders are not linked to contacts |
-| `INBOX_REPLIES_ENABLED` | `false` | Enable accepting/dispatching inbox reply work |
 | `INBOX_MEDIA_ENABLED` | `false` | Enable new upload and incoming media-worker processing |
 | `INBOX_REACTIONS_ENABLED` | `false` | Additional outgoing-reaction gate |
 | `INBOX_MEDIA_DIR` | `data/inbox-media`; Compose `/private-media` | Private object root shared by API/worker processes |
@@ -1023,8 +1022,8 @@ Starting services can validate credentials read-only, but does not authorize a l
 
 ### 21.3 Rollout order
 
-1. **Receive/view:** leave replies/media/reactions false. Configure a valid signed subscription, durable broker, database/history and running consumers. Verify one signed inbound, duplicate handling and shared read behavior.
-2. **Replies:** after sender-coordination/recovery checks and a separately authorized account exchange, enable replies. Verify text in-window, approved template outside-window, quotes, callback ordering and UNKNOWN handling.
+1. **Receive/view:** leave media/reactions false. Configure a valid signed subscription, durable broker, database/history and running consumers. Verify one signed inbound, duplicate handling and shared read behavior.
+2. **Replies:** after sender-coordination/recovery checks and a separately authorized account exchange, verify text in-window, approved template outside-window, quotes, callback ordering and UNKNOWN handling.
 3. **Media:** verify shared-volume persistence, backup/restore, disk headroom, codec tooling and authenticated access before enabling media. Pending incoming media can then be processed.
 4. **Reactions:** keep disabled until the version-specific contract and the known target/model gaps are addressed and verified.
 
@@ -1204,7 +1203,7 @@ The code covers the three milestone areas, but the following work prevents calli
 - [ ] Perform a **separately authorized** live inbound/reply exchange on the intended account and Graph version. Verify signature/subscription, text, outside-window approved template, exact callback fields/order, quotes, shared local read and provider read acknowledgement. *(Done on the test number, see [22.4](#224-live-account-exchange-20-october-2026): signature/subscription, text, quoted reply, approved template under a locally closed window, delivery, shared read and provider read acknowledgement. Meta's own 131047 rejection with a genuinely closed window and the intended production account remain.)*
 - [ ] Verify incoming/outgoing supported media, private download after restart, caption/codec/size behavior and static stickers using that account. *(Incoming JPEG retrieval, authenticated download and outgoing PNG image with caption verified; other formats, restart persistence and stickers remain.)*
 - [ ] Keep reactions disabled until their version-specific contract is verified and target/model gaps below are fixed.
-- [ ] Enable rollout flags in receive → reply → media → reaction order with retained evidence and a rollback procedure. A healthy dashboard must not be treated as successful provider validation.
+- [ ] Enable rollout flags in media → reaction order with retained evidence and a rollback procedure. A healthy dashboard must not be treated as successful provider validation.
 
 **Exit evidence:** retained account/version test results without secrets, real messages/receipts correlated once, restart evidence, and an explicit record of which features are enabled.
 

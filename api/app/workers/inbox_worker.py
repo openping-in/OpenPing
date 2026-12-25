@@ -21,8 +21,6 @@ logger = logging.getLogger(__name__)
 
 async def nudge_replies():
     """Replies whose RabbitMQ job was lost (broker down when sent) still go out: publish again."""
-    if not settings.inbox_replies_enabled:
-        return
     async with AsyncSession(engine) as session:
         numbers = await connected_numbers(session)
     for number in numbers:

@@ -19,7 +19,7 @@ export const Route = createFileRoute("/dashboard/inbox/")({
 type Conversation = {
   id: string; contact_id: string | null; phone: string | null; profile_name: string;
   preview?: string | null; content_unavailable?: boolean; last_activity_at?: string | null; last_inbound_at?: string | null; unread_count: number; revision: number; read_seq: number; can_reply: boolean;
-  replies_enabled: boolean; media_enabled: boolean; reactions_enabled: boolean;
+  media_enabled: boolean; reactions_enabled: boolean;
 };
 type Message = {
   id: string; seq: number; direction: "IN" | "OUT"; created_at: string; provider_at: string | null;
@@ -429,7 +429,7 @@ function Inbox() {
   const templateReady = !!template && missingValues(template, values).length === 0;
   // Files only go with a free-form reply: not with a template, and not outside the 24-hour window.
   const attachOff = !thread?.conversation.can_reply || !!templateId;
-  const canSend = thread && !sending && !uploading && thread.conversation.replies_enabled && thread.conversation.phone && (templateId ? templateReady : thread.conversation.can_reply && (draft.trim() || asset));
+  const canSend = thread && !sending && !uploading && thread.conversation.phone && (templateId ? templateReady : thread.conversation.can_reply && (draft.trim() || asset));
 
   return <div className="flex h-[calc(100dvh-150px)] min-h-[560px] gap-3 p-3.5 md:h-[calc(100dvh-88px)]">
     <section aria-label="Conversations" className={`${panel} ${selected ? "hidden lg:flex" : "flex"} w-full flex-none lg:w-[310px]`}>
@@ -512,7 +512,6 @@ function Inbox() {
         </div>
         {thread && !atBottom && <button type="button" onClick={() => scroll.current?.scrollTo({ top: scroll.current.scrollHeight, behavior: "smooth" })} className="relative z-10 -mt-12 mb-3 flex cursor-pointer items-center gap-1.5 self-center rounded-full border-0 bg-[var(--wa-bubble)] px-3.5 py-2 text-xs font-semibold text-[var(--wa-ink)] shadow-[0_2px_8px_rgba(11,20,26,0.25)]"><ArrowDown size={14} />Jump to latest{c && c.unread_count > 0 ? ` · ${c.unread_count} new` : ""}</button>}
         {thread && <div className="flex flex-col gap-2.5 bg-[var(--wa-bar)] px-3 py-2.5">
-          {!thread.conversation.replies_enabled && <p className="m-0 text-sm text-[var(--op-muted)]">Receiving is enabled. Replies await deployment rollout.</p>}
           {!thread.conversation.phone && <p className="m-0 text-sm text-[var(--op-muted)]">This sender has no verified phone number. Replying is unavailable.</p>}
           {sendError && <p role="alert" className="m-0 text-sm text-destructive">{sendError}</p>}
           {quote && <div className="flex items-center justify-between rounded-xl bg-[var(--op-chip)] px-3 py-2 text-xs"><span className="truncate">Replying to: {quote.content.text}</span><button type="button" className="cursor-pointer border-0 bg-transparent" onClick={() => setQuote(null)} aria-label="Remove quote"><X size={14} /></button></div>}

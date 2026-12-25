@@ -48,7 +48,8 @@ def conversation_json(c):
             "last_activity_at": c.last_activity_at, "last_inbound_at": c.last_inbound_at,
             "unread_count": c.unread_count, "read_seq": c.read_seq, "revision": c.revision,
             "can_reply": bool(c.phone and c.last_inbound_at and c.last_inbound_at > utcnow() - timedelta(hours=24)),
-            "replies_enabled": settings.inbox_replies_enabled, "media_enabled": settings.inbox_media_enabled,
+            # Always true. API clients, and tabs open since before an upgrade, still read it.
+            "replies_enabled": True, "media_enabled": settings.inbox_media_enabled,
             "reactions_enabled": settings.inbox_reactions_enabled}
 
 
