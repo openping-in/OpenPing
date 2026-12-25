@@ -49,13 +49,32 @@ def _recipient(to: str, country_code: str | None) -> str:
     return phonenumbers.format_number(number, phonenumbers.PhoneNumberFormat.E164)[1:]
 
 
+def _unused(required: dict, variables: dict) -> list[str]:
+    """Values the template has nowhere to put. Sent anyway, the message would arrive without them."""
+    header = set(required["header"]["tokens"])
+    if required["header"]["media"]:
+        header |= {"link", "media_id", "filename"}
+    if required["header"]["location"]:
+        header |= {"latitude", "longitude", "name", "address"}
+    places = {"header": header, "body": set(required["body"]["tokens"]), "buttons": {str(b["index"]) for b in required["buttons"]}}
+    unknown = [section for section, values in variables.items() if values and section not in places]
+    return unknown + [f"{section}.{key}" for section, known in places.items() for key, value in (variables.get(section) or {}).items()
+                      if str(value or "").strip() and str(key) not in known]
+
+
 async def _check(session, waba: str, body: SendRequest) -> None:
     """Refuse a bad request before it leaves a contact or an empty chat behind."""
     template = await TemplateService(TemplateRepository(session)).get_scoped(body.template_id, waba)
     if reason := unsupported_reason(template.components):
         raise HTTPException(422, reason)
     header = body.variables.get("header") or {}
-    required = required_variables(template.components)["header"]
+    every = required_variables(template.components)
+    required = every["header"]
+    unused = _unused(every, body.variables)
+    if not required["media"] and {"header.link", "header.media_id"} & set(unused):
+        raise HTTPException(422, "This template has no place for a file. Remove the file, or use a template with a document, picture or video header")
+    if unused:
+        raise HTTPException(422, f"This template has no place for: {', '.join(unused)}")
     # A template's own picture or video is what it's meant to send. Its sample document is someone else's report.
     if required["media"] and (required["format"] == "DOCUMENT" or not required["sample"]) and not (header.get("link") or header.get("media_id")):
         raise HTTPException(422, "This template needs a file: add header.link or header.media_id")

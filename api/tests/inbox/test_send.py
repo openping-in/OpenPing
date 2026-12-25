@@ -137,6 +137,13 @@ async def run():
                                      ("a file link that isn't https", {"template_id": report.id, "variables": {"header": {"link": "http://x.test/a.pdf"}}})):
                     r = await client.post("/send", json={**new, **change}, headers=head)
                     ok(f"{name} is 422", r.status_code == 422, r.text)
+                for name, values, words in (("a file for a template without one", {"header": {"link": "https://x.test/a.pdf"}}, "This template has no place for a file"),
+                                            ("a blank the template doesn't have", {"body": {"3": "x"}}, "This template has no place for: body.3")):
+                    both = {"body": {**good["variables"]["body"], **values.get("body", {})}, "header": values.get("header", {})}
+                    flat = {f"{part}.{key}": value for part, all_ in both.items() for key, value in all_.items()}
+                    for how, r in (("POST", await client.post("/send", json={**new, "variables": both}, headers=head)),
+                                   ("GET", await client.get("/send", params={**link, "to": new["to"], **flat}))):
+                        ok(f"{how}: {name} is 422 and says why", r.status_code == 422 and r.json()["detail"].startswith(words), r.text)
                 for to in ("9800033333", "919800033333", "PHONE_NUMBER"):
                     for r in (await client.post("/send", json={**new, "to": to}, headers=head), await client.get("/send", params={**link, "to": to})):
                         ok(f"{to} without a country code is refused in one sentence", r.status_code == 422
@@ -160,6 +167,12 @@ async def run():
                 ok("a bad link is 422", (await client.get("/send", params={**link, "to": "123"})).status_code == 422)
                 ok("a refused send leaves no contact or chat", (people, chats) == (await count("contacts"), await count("inbox_conversations")))
 
+                for wrong in ({"text": "hi"}, {"headers": {"link": "https://x.test/a.pdf"}}):
+                    r = await client.post("/send", json={**new, "variables": {**good["variables"], **wrong}}, headers=head)
+                    ok(f"a misspelled part ({next(iter(wrong))}) is 422 and named", r.status_code == 422
+                       and r.json()["detail"] == f"This template has no place for: {next(iter(wrong))}", r.text)
+                r = await client.get("/send", params={**link, "to": "+919800055555", "header.link": "", "body.3": " "})
+                ok("an empty extra value is left out", r.status_code == 202, r.text)
                 pdf = {"token": only, "to": "+919800033333", "template_id": report.id, "header.link": "https://x.test/a.pdf", "header.filename": "Report.pdf"}
                 r = await client.get("/send", params=pdf)
                 sent = await dispatched(r.json()["message_id"])
