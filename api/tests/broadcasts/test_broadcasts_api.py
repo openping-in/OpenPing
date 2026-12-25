@@ -1056,6 +1056,8 @@ async def lifecycle_flow(client, stub, template_id, contact_ids, fail) -> None:
         if response.status_code != 200 or [c["to"] for c in stub.calls] != ["919876543210"]:
             fail(f"test send to {typed!r}: {response.status_code} {response.text[:200]}, {stub.calls}")
 
+    await test_send_in_inbox(client, stub, template_id, typed_variables, fail)
+
     # --- CSV export ---------------------------------------------------------
     response = await client.get(f"/broadcasts/{paused_id}/export.csv")
     lines = response.text.strip().splitlines()
@@ -1063,6 +1065,60 @@ async def lifecycle_flow(client, stub, template_id, contact_ids, fail) -> None:
         fail(f"export: {response.status_code} {response.headers.get('content-type')}")
     elif lines[0] != "phone,name,status,reason,message_id,error_code,error,updated_at" or len(lines) != 3:
         fail(f"export contents: {lines[:3]}")
+
+
+async def test_send_in_inbox(client, stub, template_id, variables, fail) -> None:
+    """A test to a number that isn't a contact shows in the inbox at once, and stays there under the
+    contact's name once the number is saved."""
+    phone = "919000000077"
+    test = {"template_id": template_id, "variables": variables, "phone": f"+{phone}"}
+
+    async def listed() -> list[dict]:
+        return (await client.get("/inbox/conversations", params={"q": phone})).json()["conversations"]
+
+    async def messages(cid: str) -> list[dict]:
+        return (await client.get(f"/inbox/conversations/{cid}/messages")).json()["messages"]
+
+    from app.services import inbox
+
+    stub.calls.clear()
+    with patch.object(inbox.storage, "content", AsyncMock(side_effect=httpx.ConnectError("ClickHouse down"))):
+        response = await client.post("/broadcasts/test", json=test)
+    if response.status_code != 503 or stub.calls or await listed():
+        fail(f"a test the inbox can't save should be 503 and not sent: {response.status_code}, {stub.calls}")
+
+    response = await client.post("/broadcasts/test", json=test)
+    found = await listed()
+    if response.status_code != 200 or len(found) != 1:
+        fail(f"a test to an unsaved number should open one conversation: {response.status_code} {found}")
+        return
+    cid, wamid = found[0]["id"], response.json()["message_id"]
+    shown = await messages(cid)
+    if [(m["content"]["text"], m["state"]) for m in shown] != [("Hi Ada, take 50% off until Sunday.", "ACCEPTED")]:
+        fail(f"the test should show before any webhook: {shown}")
+    if found[0]["contact_id"] or (await client.get("/contacts", params={"q": phone})).json()["total"]:
+        fail("a test send must not save the number as a contact")
+
+    await post_webhook(client, webhook_statuses({"id": wamid, "status": "delivered", "timestamp": "1", "recipient_id": phone}))
+    if (state := (await messages(cid))[0]["state"]) != "DELIVERED":
+        fail(f"the delivery webhook should update the test: {state}")
+
+    response = await client.post("/contacts", json={"name": "Test Person", "phone": {"country_code": "91", "number": phone[2:]}})
+    if response.status_code != 200 or response.json()["message"] != "Contact created":
+        fail(f"saving the tested number: {response.status_code} {response.text[:200]}")
+        return
+    contact_id = response.json()["contact"]["id"]
+    if [(c["contact_id"], c["profile_name"]) for c in await listed()] != [(contact_id, "Test Person")]:
+        fail(f"saving the contact should name and link its conversation: {await listed()}")
+    opened = (await client.post("/inbox/conversations", json={"contact_id": contact_id})).json()
+    if opened["id"] != cid or len(await messages(cid)) != 1:
+        fail(f"opening the contact should show the earlier test: {opened}")
+
+    stub.fail_for = {phone}
+    response = await client.post("/broadcasts/test", json=test)
+    stub.fail_for = set()
+    if response.status_code != 502 or (await messages(cid))[-1]["state"] != "FAILED":
+        fail(f"a refused test should show FAILED: {response.status_code} {(await messages(cid))[-1]}")
 
 
 async def opt_out_flow(client, stub, template_id, contact_ids, fail) -> None:

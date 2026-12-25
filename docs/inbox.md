@@ -56,7 +56,7 @@ All logged-in users share the active business number's conversations and its loc
 | Refresh | Authenticated WebSocket invalidations; the browser reloads the latest page | A status change on a message older than the latest page shows after reopening the conversation; HTTP fallback and a 60-second reconciliation sweep remain; large-scale browser coverage is still needed |
 | Retention | 13-month content/media policy; processed raw cleanup after seven days | Full erasure, backups and several lifecycle races still need work |
 
-An incoming delivery report alone does **not** create a customer conversation. A thread appears when an inbound message is projected or an agent explicitly starts a conversation with a shared contact. A broadcast does not copy every recipient into chat history; a thread instead shows the broadcasts sent to its contact (see [15.2](#152-broadcast-reply-context)).
+An incoming delivery report alone does **not** create a customer conversation. A thread appears when an inbound message is projected, an automation step or template test is sent, or an agent explicitly starts a conversation with a shared contact. A broadcast does not copy every recipient into chat history; a thread instead shows the broadcasts sent to its contact (see [15.2](#152-broadcast-reply-context)).
 
 ## 2. The whole system
 
@@ -644,7 +644,7 @@ This is a **message-count bound**, not a guaranteed one-second wall-clock latenc
 
 Between slices the number's turn is released, so chat is serviced between them; a second campaign on the same number waits (checking every second) until the first finishes. Progress uses compare-and-set updates, the step heartbeats to Temporal (a dead worker's step is retried after 30 seconds), and `_send_one` checks suppression again after pacing before its provider call. See [broadcasts](broadcast.md).
 
-Template tests use the same number turn and pacing and return a busy response if unavailable. They retain their synchronous API; they are not queued inbox replies. Existing broadcast recovery/history are preserved rather than rewritten into chat messages.
+Template tests use the same number turn and pacing and return a busy response if unavailable. They retain their synchronous API; they are not queued inbox replies. A test is stored in the number's thread before the Meta call, so it shows without waiting for a webhook and its statuses update it. An unsaved number gets a conversation but no contact; saving the number as a contact links the two. If the message can't be stored, the test returns 503 and is not sent. Existing broadcast recovery/history are preserved rather than rewritten into chat messages.
 
 ### 13.3 Daily template audience accounting
 

@@ -1,6 +1,7 @@
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from uuid import uuid4
 
 import httpx
 from fastapi import Depends, HTTPException, UploadFile, status
@@ -15,7 +16,8 @@ from app.schemas.broadcasts import BroadcastCreate, BroadcastPreview, BroadcastT
 from app.models.contacts import Contact, phone_digits
 from app.repositories.contacts import ContactRepository
 from app.services.contacts import ContactService
-from app.core.db import get_session
+from app.services import inbox
+from app.core.db import engine, get_session
 from app.utils import allowance
 from app.utils.contact_parser import normalize_phone
 from app.utils.message_errors import ERROR_LABELS
@@ -517,7 +519,8 @@ class BroadcastService:
         }
 
     async def send_test(self, body: BroadcastTest) -> dict:
-        """Send the real message to one contact. No broadcast row, no recipients."""
+        """Send the real message to one contact. No broadcast row, no recipients; it shows in the
+        number's inbox thread, which doesn't save the number as a contact."""
         waba_id = await self.templates.active_waba_id()
         _require_sending_configured()
         template = await self._sendable_template(body.template_id, waba_id, body.variables)
@@ -545,9 +548,31 @@ class BroadcastService:
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)
             ) from error
 
+        number, mid = current().phone_number_id, str(uuid4())
+        content = {"name": template.name, "language": {"code": template.language}, "components": components}
+        contact_name = contact.name if contact else ""
+
+        async def show_in_inbox() -> str | None:
+            try:
+                # Its own session: queue_sent commits, which would expire this request's rows.
+                async with AsyncSession(engine, expire_on_commit=False) as session:
+                    return await inbox.queue_sent(session, number, to, mid, "template", content,
+                                                  name=contact_name, create_contact=False)
+            except (httpx.HTTPError, RuntimeError, audience.RedisError) as error:
+                raise HTTPException(503, "The test could not be saved to the inbox, so it was not sent. Try again shortly.") from error
+
+        async def settle(outcome: str, **details) -> None:
+            try:
+                async with AsyncSession(engine, expire_on_commit=False) as session:
+                    await inbox.settle_sent(session, mid, outcome, **details)
+            except Exception:
+                # The send already ended, so its answer stands; the inbox's sweep settles the message.
+                logger.exception("Recording the outcome of test %s failed", mid)
+
         try:
             response = await self.messages.send_template_now(
-                current().phone_number_id,
+                number,
+                prepare=show_in_inbox,
                 to=to,
                 name=template.name,
                 language=template.language,
@@ -556,14 +581,24 @@ class BroadcastService:
             )
         except SenderBusy:
             raise HTTPException(429, "The sender is busy. Try the test again shortly.") from None
+        except HTTPException:  # show_in_inbox: nothing was saved or sent
+            raise
         except whatsapp.NotSent as error:
+            await settle("FAILED", error=error.message)
             raise HTTPException(status.HTTP_409_CONFLICT, error.message) from error
         except whatsapp.MetaApiError as error:
+            # Like an inbox reply: only an explicit rejection is certain not to have been sent.
+            refused = 400 <= error.status_code < 500 and error.status_code != 408 and error.code is not None
+            await settle("FAILED" if refused else "UNKNOWN", error=error.message,
+                         response={"error": error.payload, "http_status": error.status_code})
             label = ERROR_LABELS.get(error.code)
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail=f"Meta refused the test: {label or error.message}",
             ) from error
+        except Exception as error:
+            await settle("UNKNOWN", error=type(error).__name__)
+            raise
 
         messages = response.get("messages") if isinstance(response, dict) else None
         message_id = (
@@ -571,11 +606,13 @@ class BroadcastService:
             if isinstance(messages, list) and messages and isinstance(messages[0], dict) else None
         )
         if not message_id:
+            await settle("UNKNOWN", error="Meta returned no message ID")
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail="Meta returned no message ID; the send outcome is unknown. Check the recipient before retrying.",
             )
-        return {"message": f"Test sent to {contact.name if contact else '+' + to}", "message_id": message_id}
+        await settle("ACCEPTED", wamid=message_id, kind="template", content=content, response=response)
+        return {"message": f"Test sent to {contact_name or '+' + to}", "message_id": message_id}
 
     async def list_page(self, owner_id: str, offset: int, limit: int) -> tuple[list[Broadcast], int]:
         return await self.repo.list_page(owner_id, offset, limit)
