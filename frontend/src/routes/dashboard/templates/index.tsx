@@ -1,5 +1,5 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { API } from "@/lib/api";
@@ -9,7 +9,9 @@ import { Arrow, Pager, PageHeader, PlusDisc, Skeleton, SkeletonRows, card, confi
 import { allTemplates } from "@/lib/all-templates";
 import { TemplatePreview } from "@/components/template-preview";
 import { Dropdown } from "@/components/ui/dropdown";
+import { useCan } from "@/ext/shell";
 
+import { SendTest } from "./-send-test";
 import { SEND_ICON, StatusChip, TemplateTile, metaLine } from "./-template-parts";
 import { TemplateSheet } from "./-template-sheet";
 import { STARTERS } from "./-starters";
@@ -61,6 +63,9 @@ function TemplatesPage() {
   const [sheetId, setSheetId] = useState<string | null>(null);
   const { t: linked } = Route.useSearch();
   const navigate = useNavigate();
+  const can = useCan();
+  const mayCreate = can("templates.create");
+  const maySync = can("templates.sync");
 
   // The top-bar search links straight to one template; clear filters so it is in the list,
   // then drop the link so picking the same template again still works.
@@ -94,8 +99,8 @@ function TemplatesPage() {
 
   // Templates live on Meta, so pull them in on open instead of waiting for a Sync click.
   useEffect(() => {
-    void onSync(true);
-  }, []);
+    if (maySync) void onSync(true);
+  }, [maySync]);
 
   useEffect(() => {
     const reload = () => setRefreshKey((k) => k + 1);
@@ -136,7 +141,9 @@ function TemplatesPage() {
 
       if (!res.ok) {
         // Preserve the current list if Meta sync fails.
-        toast.error(formatError(data.detail, "Could not sync with Meta"));
+        const why = formatError(data.detail, "Could not sync with Meta");
+        if (quiet) toast.error("Couldn't check Meta for changes, so this is the last saved list.", { id: "template-sync", description: why });
+        else toast.error(why);
         return;
       }
 
@@ -200,13 +207,17 @@ function TemplatesPage() {
           </span>
         }
       >
-        <Link to="/dashboard/templates/new" className={primaryBtn}>
-          <PlusDisc />
-          New template
-        </Link>
-        <button type="button" className={outlineBtn} onClick={() => onSync()} disabled={syncing}>
-          {syncing ? "Syncing…" : "Sync with Meta"}
-        </button>
+        {mayCreate && (
+          <Link to="/dashboard/templates/new" className={primaryBtn}>
+            <PlusDisc />
+            New template
+          </Link>
+        )}
+        {maySync && (
+          <button type="button" className={outlineBtn} onClick={() => onSync()} disabled={syncing}>
+            {syncing ? "Syncing…" : "Sync with Meta"}
+          </button>
+        )}
       </PageHeader>
 
       <section aria-label="At a glance" className="grid grid-cols-[repeat(auto-fit,minmax(220px,1fr))] gap-3.5">
@@ -292,7 +303,7 @@ function TemplatesPage() {
             </div>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="relative overflow-x-auto">
             <table className="w-full border-collapse text-[13px]">
               <thead>
                 <tr className="text-left text-[var(--op-muted)]">
@@ -355,8 +366,8 @@ function TemplatesPage() {
                 ) : (
                   <>
                     <span className="text-sm font-semibold">No templates yet</span>
-                    <span className="text-[13px] text-[var(--op-muted)]">Create one, or sync to import those already in your Meta account.</span>
-                    <Link to="/dashboard/templates/new" className={`${primaryBtn} mt-1 min-h-10 pl-[22px] text-[13px]`}>Create a template</Link>
+                    {mayCreate && <span className="text-[13px] text-[var(--op-muted)]">Create one, or sync to import those already in your Meta account.</span>}
+                    {mayCreate && <Link to="/dashboard/templates/new" className={`${primaryBtn} mt-1 min-h-10 pl-[22px] text-[13px]`}>Create a template</Link>}
                   </>
                 )}
               </div>
@@ -365,19 +376,19 @@ function TemplatesPage() {
 
           {shown.length > PAGE && <Pager page={page} size={PAGE} count={visible.length} total={shown.length} onPage={setPage} />}
 
-          <div className="mx-[18px] my-2.5 flex flex-wrap items-center gap-2 rounded-[14px] bg-[var(--op-chip)] px-3.5 py-3 text-xs text-[var(--op-ink-2)]">
+          {mayCreate && <div className="mx-[18px] my-2.5 flex flex-wrap items-center gap-2 rounded-[14px] bg-[var(--op-chip)] px-3.5 py-3 text-xs text-[var(--op-ink-2)]">
             <span className="font-medium">Start from a ready-made one:</span>
             {STARTERS.map((s) => (
               <Link key={s.id} to="/dashboard/templates/new" search={{ starter: s.id }} title={s.meta} className="flex min-h-7 items-center rounded-full bg-[var(--op-card)] px-[11px] text-xs font-medium text-[var(--op-ink)] no-underline shadow-[inset_0_0_0_1px_var(--op-line-4)]">
                 {s.title}
               </Link>
             ))}
-          </div>
+          </div>}
         </section>
 
         {selected && (
           <aside aria-label="Template details" className="flex min-w-0 flex-[1_1_340px] flex-col gap-3.5">
-            <SelectedCard t={selected} onMore={() => setSheetId(selected.id)} />
+            <SelectedCard key={selected.id} t={selected} onMore={() => setSheetId(selected.id)} />
 
             {attention.length > 0 && (
               <section aria-label="Needs your attention" className={`${card} flex flex-col px-5 pt-4 pb-2`}>
@@ -424,6 +435,10 @@ function Stat({ label, value, chip, note, aria, onGo, bad = false }: { label: st
 }
 
 function SelectedCard({ t, onMore }: { t: Template; onMore: () => void }) {
+  const can = useCan();
+  const maySend = can("broadcasts.create") && canUse(t);
+  const [testing, setTesting] = useState(false);
+  const testBtn = useRef<HTMLButtonElement>(null);
   const problem = explain(t);
   const quality = t.quality_score ? QUALITY[t.quality_score] : undefined;
   const wait = GROUPS.review.match(t.status)
@@ -443,7 +458,11 @@ function SelectedCard({ t, onMore }: { t: Template; onMore: () => void }) {
         <StatusChip status={t.status} />
       </div>
 
-      <TemplatePreview components={t.components} clamp inbox />
+      {testing ? (
+        <SendTest t={t} onClose={() => { setTesting(false); requestAnimationFrame(() => testBtn.current?.focus()); }} />
+      ) : (
+        <TemplatePreview components={t.components} clamp inbox />
+      )}
 
       {problem && (
         <div className="flex gap-2 rounded-[14px] border border-[var(--op-bad-line)] bg-[var(--op-bad-bg)] px-3.5 py-3 text-xs leading-normal text-[var(--op-ink-2)]">
@@ -460,22 +479,27 @@ function SelectedCard({ t, onMore }: { t: Template; onMore: () => void }) {
       )}
       {wait && <span className="text-xs text-[var(--op-muted)]">{wait}</span>}
 
-      <div className="flex flex-wrap gap-2">
-        {canUse(t) && (
-          <Link to="/dashboard/broadcasts/new" className="flex min-h-11 flex-[1_1_140px] items-center justify-center gap-2 rounded-full bg-[#C2410C] text-sm font-semibold text-white no-underline">
+      {!testing && <div className="flex flex-wrap gap-2">
+        {maySend && (
+          <Link to="/dashboard/broadcasts/new" search={{ template: String(t.id) }} className="flex min-h-11 basis-full items-center justify-center gap-2 rounded-full bg-[#C2410C] text-sm font-semibold text-white no-underline">
             <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d={SEND_ICON} /></svg>
             Use in campaign
           </Link>
         )}
-        {canFix(t) && (
+        {can("templates.edit") && canFix(t) && (
           <Link to="/dashboard/templates/$id/edit" params={{ id: String(t.id) }} className="flex min-h-11 flex-[1_1_140px] items-center justify-center rounded-full bg-[var(--op-solid)] text-sm font-semibold text-white no-underline">
             {fixLabel(t)}
           </Link>
         )}
+        {maySend && (
+          <button ref={testBtn} type="button" onClick={() => setTesting(true)} className="flex min-h-11 flex-[1_1_110px] cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--op-peach-2)] text-sm font-semibold text-[var(--op-rust)] shadow-[inset_0_0_0_1px_var(--op-peach-line)]">
+            Send test
+          </button>
+        )}
         <button type="button" onClick={onMore} className="flex min-h-11 flex-[1_1_110px] cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--op-peach-2)] text-sm font-semibold text-[var(--op-rust)] shadow-[inset_0_0_0_1px_var(--op-peach-line)]">
           Details
         </button>
-      </div>
+      </div>}
     </section>
   );
 }

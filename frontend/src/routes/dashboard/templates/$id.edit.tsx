@@ -9,7 +9,7 @@ import { Skeleton } from "@/components/op";
 import { useTemplateBuilder } from "@/stores/template-builder";
 
 import { TemplateForm } from "./-template-form";
-import type { Template } from "./-template-meta";
+import { explain, type Template } from "./-template-meta";
 import { StatusChip } from "./-template-parts";
 
 export const Route = createFileRoute("/dashboard/templates/$id/edit")({
@@ -21,7 +21,9 @@ function EditTemplatePage() {
   const { id } = Route.useParams();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
-  const [status, setStatus] = useState("");
+  const [template, setTemplate] = useState<Template | null>(null);
+  const status = template?.status ?? "";
+  const problem = template && explain(template);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -34,7 +36,7 @@ function EditTemplatePage() {
         const template = list.find((t) => String(t.id) === id);
         if (!template) throw new Error("Template not found");
         hydrate(template);
-        setStatus(template.status);
+        setTemplate(template);
       })
       .catch((e) => setLoadError(e instanceof Error ? e.message : "Could not load template"))
       .finally(() => setLoading(false));
@@ -60,7 +62,7 @@ function EditTemplatePage() {
           ? `${name} was sent back to Meta for review.`
           : `Saved ${name} as a draft. Connect WhatsApp to send it to Meta.`,
       );
-      navigate({ to: "/dashboard/templates" });
+      navigate({ to: "/dashboard/templates", ignoreBlocker: true });
     } catch {
       setError("Could not reach the server");
     } finally {
@@ -81,7 +83,7 @@ function EditTemplatePage() {
         <TemplateForm
           title="Edit template"
           badge={status ? <StatusChip status={status} /> : undefined}
-          subtitle={<><span className="font-medium text-[var(--op-ink)]">{name}</span> · Meta replaces every component on an edit, so the whole template is sent again.</>}
+          subtitle={<><span className="font-medium text-[var(--op-ink)]">{name}</span> · Change what you need. The whole template is sent to Meta again.</>}
           submitLabel="Resubmit for review"
           saving={saving}
           error={error}
@@ -89,7 +91,13 @@ function EditTemplatePage() {
           notice={
             status === "APPROVED"
               ? "Editing sends the template back into review. The approved version keeps sending until Meta finishes reviewing this one. Meta allows 10 edits per 30 days, or 1 per 24 hours, on an approved template."
-              : "Fixing sends the template back to Meta for a fresh review."
+              : problem ? (
+                  <div className="flex flex-col gap-1 rounded-2xl border border-[var(--op-bad-line)] bg-[var(--op-bad-bg)] px-4 py-3.5 text-[13px] leading-normal text-[var(--op-ink-2)]">
+                    <span className="text-sm font-semibold text-[var(--op-ink)]">{problem.title}</span>
+                    <span>{problem.plain}</span>
+                    <span><b className="font-semibold">What to do:</b> {problem.next}</span>
+                  </div>
+                ) : "Fixing sends the template back to Meta for a fresh review."
           }
           onSubmit={onSave}
         />

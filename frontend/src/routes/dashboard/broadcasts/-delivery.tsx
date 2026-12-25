@@ -30,7 +30,7 @@ export const RECIPIENT_STATUS_ORDER = [
 // IN_FLIGHT has an uncertain outcome after a worker crash; Resume skips it to prevent duplicate
 // sends.
 const RECIPIENT_STATUS_LABELS: Record<string, string> = {
-  IN_FLIGHT: "UNKNOWN",
+  IN_FLIGHT: "UNCONFIRMED",
 };
 
 export function recipientStatusLabel(status: string): string {

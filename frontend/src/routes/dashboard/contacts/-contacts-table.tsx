@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { API } from "@/lib/api";
 import { formatError } from "@/lib/api-error";
 import { Chip, Avatar, SkeletonRows, card, confirmAction, Pager } from "@/components/op";
+import { useCan } from "@/ext/shell";
 
 type Contact = {
   id: string;
@@ -27,7 +28,7 @@ function OptOutToggle({ contact }: { contact: Contact }) {
   const [busy, setBusy] = useState(false);
 
   async function toggle() {
-    if (!optedOut && !(await confirmAction(`Opt out ${contact.name}?`, "Broadcasts and inbox replies stop sending to them until you opt them back in.", "Opt out"))) return;
+    if (!optedOut && !(await confirmAction(`Opt out ${contact.name}?`, "Campaigns and inbox replies stop sending to them until you opt them back in.", "Opt out"))) return;
     setBusy(true);
     try {
       const res = await fetch(`${API}/contacts/${contact.id}/opt-out`, {
@@ -49,7 +50,7 @@ function OptOutToggle({ contact }: { contact: Contact }) {
       {optedOut ? (
         <Chip tone="Opted out">Opted out</Chip>
       ) : contact.marketing_stopped ? (
-        <span title="They stopped marketing messages in WhatsApp. Marketing broadcasts skip them; utility messages and inbox replies still go. Only they can resume marketing.">
+        <span title="They stopped marketing messages in WhatsApp. Marketing campaigns skip them; utility messages and inbox replies still go. Only they can resume marketing.">
           <Chip tone="No marketing">No marketing</Chip>
         </span>
       ) : (
@@ -93,6 +94,7 @@ function MessageButton({ contact }: { contact: Contact }) {
 }
 
 export function ContactsTable({ refreshKey, initialSearch = "" }: { refreshKey?: number; initialSearch?: string }) {
+  const maySend = useCan()("broadcasts.create");
   const [data, setData] = useState<Contact[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(0);
@@ -156,17 +158,17 @@ export function ContactsTable({ refreshKey, initialSearch = "" }: { refreshKey?:
               <button type="button" onClick={() => setPicked(new Set())} className="cursor-pointer border-0 bg-transparent p-0 text-[13px] font-semibold text-[var(--op-rust)] hover:underline">Clear</button>
             </span>
           )}
-          <Link
+          {maySend && <Link
             to="/dashboard/broadcasts/new"
             search={picked.size ? { contacts: [...picked].join(",") } : {}}
             className="flex min-h-[34px] items-center gap-2 rounded-full bg-[var(--op-solid)] px-3.5 text-[13px] font-semibold text-white no-underline"
           >
             <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="#FFB27A"><path d="M3.5 11.2 20 4l-6.6 16.3-2.6-6.9z" /></svg>
             {picked.size ? `Send campaign to ${picked.size}` : "Send campaign"}
-          </Link>
+          </Link>}
         </div>
       </div>
-      <div className="overflow-x-auto">
+      <div className="relative overflow-x-auto">
         <table className="w-full min-w-[640px] border-collapse text-[13px]">
           <thead>
             <tr className="text-left text-[var(--op-muted)]">
@@ -197,7 +199,7 @@ export function ContactsTable({ refreshKey, initialSearch = "" }: { refreshKey?:
               </th>
               <th className={th}>Phone</th>
               <th className={th}>Instagram</th>
-              <th className={th}>Broadcasts</th>
+              <th className={th}>Campaigns</th>
               <th className={`${th} pr-[18px]`}><span className="sr-only">Actions</span></th>
             </tr>
           </thead>
