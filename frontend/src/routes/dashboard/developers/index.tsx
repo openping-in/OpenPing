@@ -5,6 +5,7 @@ import { toast } from "sonner"
 import { PageHeader, outlineBtn } from "@/components/op"
 import { API } from "@/lib/api"
 
+import { SendTab } from "./-send-tab"
 import { TokensSheet, type ApiToken, type TokenScope } from "./-tokens-sheet"
 
 export const Route = createFileRoute("/dashboard/developers/")({ component: Developers })
@@ -36,6 +37,7 @@ function Developers() {
       <PageHeader title="Developers" subtitle="Let your own software send WhatsApp messages.">
         <button type="button" onClick={() => show("tokens")} className={outlineBtn}>Access tokens</button>
       </PageHeader>
+      <SendTab onTokenMade={loadTokens} />
       {hash === "tokens" && tokens && <TokensSheet tokens={tokens} scopes={scopes} onChanged={loadTokens} onClose={() => show("")} />}
     </div>
   )
