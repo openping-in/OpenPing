@@ -1,12 +1,13 @@
 import re
 
-from sqlalchemy import func, or_, text, update
+from sqlalchemy import case, func, or_, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.models.contacts import Contact, OptOut, blocks, phone_digits
 from app.core.db import lock
+from app.models.inbox import Conversation
 from app.models.templates import utcnow
 from app.core.whatsapp_connection import active_waba_id
 from app.plugins import hooks
@@ -54,6 +55,17 @@ class ContactRepository:
         await self.session.execute(
             insert(Contact).values(waba_id=waba_id, name=name, phone=phone, created_by=created_by)
             .on_conflict_do_nothing()
+        )
+
+    async def link_conversations(self, contact: Contact) -> None:
+        """Give this number's inbox threads that have no contact yet (a template test sent to an
+        unsaved number) this one, and its name if they show none."""
+        await self.session.execute(
+            update(Conversation)
+            .where(Conversation.waba_id == contact.waba_id, Conversation.phone == contact.phone_digits,
+                   Conversation.contact_id.is_(None))
+            .values(contact_id=contact.id, profile_name=case(
+                (Conversation.profile_name == "", (contact.name or "")[:256]), else_=Conversation.profile_name))
         )
 
     async def move_all(self, waba_id: str | None) -> None:

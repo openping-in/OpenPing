@@ -146,6 +146,7 @@ class ContactService:
     async def create(self, fields: dict, created_by: str) -> tuple[Contact, bool]:
         waba_id = await self.repo.active_waba_id()
         created = await self.repo.insert_new([fields], created_by, waba_id)
+        await self.repo.link_conversations(await self.repo.get_by_phone_digits(waba_id, phone_digits(fields["phone"])))
         await self.repo.commit()
         contact = await self.repo.get_by_phone_digits(waba_id, phone_digits(fields["phone"]))
         return contact, bool(created)

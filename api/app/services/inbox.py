@@ -56,16 +56,18 @@ def provider_time(value, received_at):
     return when if datetime(2000, 1, 1, tzinfo=timezone.utc) <= when <= received_at else None
 
 
-async def contact_for(session, connection, waba, phone, profile_name):
+async def contact_for(session, connection, waba, phone, profile_name, create=True):
     actor = connection.connected_by if connection else None
     if uses_environment():
         actor = settings.inbox_contact_actor_id
+    if not create:
+        actor = None  # only an existing contact is linked
     contact = await ContactService(ContactRepository(session)).get_or_create_by_phone(
         waba, phone, profile_name or phone, actor)
     return contact.id if contact else None
 
 
-async def conversation_for(session, waba, number, identity, profile_name="", *, phone=None):
+async def conversation_for(session, waba, number, identity, profile_name="", *, phone=None, create_contact=True):
     kind = "phone" if phone else "opaque"
     value = phone or identity
     if not value or len(value) > 256:
@@ -78,10 +80,12 @@ async def conversation_for(session, waba, number, identity, profile_name="", *, 
     connection = await get_connection(session, phone_number_id=number)
     if conversation:
         if phone and conversation.contact_id is None:
-            # First seen while linking was unavailable (e.g. no actor configured).
-            conversation.contact_id = await contact_for(session, connection, waba, phone, profile_name)
+            # First seen while linking was unavailable (e.g. no actor configured), or by a test send.
+            conversation.contact_id = await contact_for(session, connection, waba, phone, profile_name, create_contact)
+        if not conversation.profile_name:
+            conversation.profile_name = profile_name[:256]
         return conversation
-    contact_id = await contact_for(session, connection, waba, phone, profile_name) if phone else None
+    contact_id = await contact_for(session, connection, waba, phone, profile_name, create_contact) if phone else None
     conversation = Conversation(id=cid, waba_id=waba, phone_number_id=number, contact_id=contact_id,
                                 phone=phone, profile_name=profile_name[:256],
                                 connection_id=connection.id if connection else None)
@@ -237,10 +241,11 @@ def sent_snapshot(kind: str, content, stored_template: dict | None = None) -> di
     return snapshot
 
 
-async def queue_sent(session, number, phone, mid, kind, content):
-    """Put a message sent outside the inbox (an automation step) in the contact's thread before it
-    goes to Meta. Returns the callback data to send with it, so even its first status finds it; None
-    if the thread can't show it. Calling it again for the same mid reuses the message."""
+async def queue_sent(session, number, phone, mid, kind, content, *, name="", create_contact=True):
+    """Put a message sent outside the inbox (an automation step, a template test) in the contact's
+    thread before it goes to Meta. Returns the callback data to send with it, so even its first status
+    finds it; None if the thread can't show it. Calling it again for the same mid reuses the message.
+    With create_contact=False an unknown number gets a thread but isn't saved as a contact."""
     waba, active, _ = await active_scope(session, phone_number_id=number)
     phone = phone.lstrip("+")
     if number != active or not re.fullmatch(r"[0-9]{7,15}", phone):
@@ -256,7 +261,7 @@ async def queue_sent(session, number, phone, mid, kind, content):
         snapshot = sent_snapshot(kind, content, stored)
         if sent_media(kind, content)[0] and snapshot.get("parts"):
             snapshot["parts"]["header"] = ""  # the picture shows instead of "[image]"
-        conversation = await conversation_for(session, waba, number, phone, phone=phone)
+        conversation = await conversation_for(session, waba, number, phone, name, phone=phone, create_contact=create_contact)
         key = MessageKey(id=mid, conversation_id=conversation.id, waba_id=waba, phone_number_id=number, direction="OUT")
         await storage.content(key, snapshot)
         await storage.event(key, stable("queued", mid), {"status": "QUEUED"})
