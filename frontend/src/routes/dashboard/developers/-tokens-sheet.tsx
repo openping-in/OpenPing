@@ -8,7 +8,7 @@ import { formatError } from "@/lib/api-error"
 import { INDIA } from "@/lib/countries"
 
 import { FormCard, Icon, Sheet, SheetSave, field, ghostBtn, sheetCancelBtn } from "../settings/-parts"
-import { Extra, Required, Segmented } from "../templates/-form-parts"
+import { Required, Segmented } from "../templates/-form-parts"
 import { CodePicker } from "./-parts"
 
 export type ApiToken = {
@@ -33,7 +33,15 @@ const EXPIRY = [
   { id: "", label: "Never" },
 ]
 
+// What someone makes a token for, before any talk of access.
+const USES = [
+  { id: "send", label: "Send messages", sub: "With the API, or a link", icon: "M21 3 10 14M21 3l-7 18-4-7-7-4z" },
+  { id: "sdk", label: "Use an SDK", sub: "You pick its access", icon: "M8.5 7.5 4 12l4.5 4.5M15.5 7.5 20 12l-4.5 4.5M13.5 5l-3 14" },
+] as const
+export type TokenUse = (typeof USES)[number]["id"]
+
 const day = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })
+const lastDay = (days: number) => day(new Date(Date.now() + days * 86_400_000).toISOString())
 const expired = (t: ApiToken) => !!t.expires_at && new Date(t.expires_at).getTime() <= Date.now()
 
 function ScopeRow({ scope, on, onChange }: { scope: TokenScope; on: boolean; onChange: (on: boolean) => void }) {
@@ -49,17 +57,18 @@ function ScopeRow({ scope, on, onChange }: { scope: TokenScope; on: boolean; onC
 }
 
 /** One thing at a time: the tokens there are, then the form for a new one, then the new token to copy. */
-export function TokensSheet({ tokens, scopes, suggested, onChanged, onClose }: {
+export function TokensSheet({ tokens, scopes, startWith, onChanged, onClose }: {
   tokens: ApiToken[]
   scopes: TokenScope[]
-  /** The access this person most likely came for, ticked from the start. */
-  suggested: string
+  /** What this person most likely came for. */
+  startWith: TokenUse
   onChanged: () => Promise<void>
   onClose: () => void
 }) {
   const [view, setView] = useState<"list" | "new">(tokens.length ? "list" : "new")
   const [name, setName] = useState("")
-  const [picked, setPicked] = useState<string[]>([suggested])
+  const [use, setUse] = useState<TokenUse>(startWith)
+  const [picked, setPicked] = useState(["contacts:read"])
   const [expiry, setExpiry] = useState("90")
   const [country, setCountry] = useState(INDIA)
   const [busy, setBusy] = useState<string | null>(null)
@@ -71,15 +80,16 @@ export function TokensSheet({ tokens, scopes, suggested, onChanged, onClose }: {
   const [error, setError] = useState("")
   const nameInput = useRef<HTMLInputElement>(null)
   const noName = tried && !name.trim()
-  const noAccess = tried && !picked.length
-  const sends = picked.includes("send")
-  const more = scopes.filter((s) => s.key !== suggested)
+  const access = use === "send" ? ["send"] : picked
+  const noAccess = tried && !access.length
+  const sends = access.includes("send")
   const label = (key: string) => scopes.find((s) => s.key === key)?.label ?? key
   const toggle = (key: string) => (on: boolean) => setPicked((now) => (on ? [...now, key] : now.filter((k) => k !== key)))
 
   function start() {
     setName("")
-    setPicked([suggested])
+    setUse(startWith)
+    setPicked(["contacts:read"])
     setTried(false)
     setError("")
     setView("new")
@@ -94,7 +104,7 @@ export function TokensSheet({ tokens, scopes, suggested, onChanged, onClose }: {
     if (busy) return
     setTried(true)
     if (!name.trim()) return nameInput.current?.focus()
-    if (!picked.length) return
+    if (!access.length) return
     setError("")
     setBusy("create")
     try {
@@ -102,7 +112,7 @@ export function TokensSheet({ tokens, scopes, suggested, onChanged, onClose }: {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify({ name: name.trim(), scopes: picked, expires_in_days: Number(expiry) || null, country_code: sends ? country.dial : null }),
+        body: JSON.stringify({ name: name.trim(), scopes: access, expires_in_days: Number(expiry) || null, country_code: sends ? country.dial : null }),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) {
@@ -211,7 +221,7 @@ export function TokensSheet({ tokens, scopes, suggested, onChanged, onClose }: {
   return (
     <Sheet
       title="New token"
-      sub="A token is like a password for your software. You copy it in the next step."
+      sub="A token is like a password for your software. You copy it on the next screen."
       onRequestClose={onClose}
       onEnter={create}
       footer={
@@ -227,20 +237,42 @@ export function TokensSheet({ tokens, scopes, suggested, onChanged, onClose }: {
           <input ref={nameInput} autoFocus value={name} onChange={(e) => setName(e.target.value.slice(0, 100))} placeholder="e.g. Order updates" autoComplete="off" aria-required="true" aria-invalid={noName} aria-describedby="token-name-hint" className={`${field} ${noName ? "shadow-[inset_0_0_0_1.5px_var(--op-bad)]! focus-visible:shadow-[inset_0_0_0_1.5px_var(--op-bad)]!" : ""}`} />
           <span id="token-name-hint" role={noName ? "alert" : undefined} className={`text-xs leading-snug ${noName ? "text-[var(--op-bad)]" : "text-[var(--op-muted)]"}`}>{noName ? "Give the token a name." : "Only you see this. It helps you tell your tokens apart."}</span>
         </label>
-        <div role="group" aria-label="What it can do" className="flex flex-col gap-1.5">
-          <span className="text-xs font-semibold text-[var(--op-ink-2)]">What it can do<Required /></span>
-          {scopes.filter((s) => s.key === suggested).map((s) => <ScopeRow key={s.key} scope={s} on={picked.includes(s.key)} onChange={toggle(s.key)} />)}
-          {noAccess && <span role="alert" className="text-xs leading-snug text-[var(--op-bad)]">Pick at least one.</span>}
-          <Extra title="More access" hint={more.filter((s) => picked.includes(s.key)).map((s) => s.label).join(", ") || "Contacts, templates, campaigns and chats"}>
-            <div className="flex flex-col gap-1.5">
-              {more.map((s) => <ScopeRow key={s.key} scope={s} on={picked.includes(s.key)} onChange={toggle(s.key)} />)}
-            </div>
-          </Extra>
+        <div className="flex flex-col gap-1.5">
+          <span className="text-xs font-semibold text-[var(--op-ink-2)]">What will you use it for?</span>
+          <div role="radiogroup" aria-label="What will you use it for?" className="grid grid-cols-2 gap-2 max-sm:grid-cols-1">
+            {USES.map((u) => {
+              const on = use === u.id
+              return (
+                <button
+                  key={u.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={on}
+                  onClick={() => setUse(u.id)}
+                  className={`flex cursor-pointer items-center gap-2.5 rounded-xl border p-2.5 text-left ${on ? "border-[#C2410C] bg-[var(--op-peach-2)]" : "border-[var(--op-line)] bg-transparent hover:border-[var(--op-line-3)]"}`}
+                >
+                  <span className={`flex size-9 flex-none items-center justify-center rounded-[10px] ${on ? "bg-[#C2410C] text-white" : "bg-[var(--op-chip)] text-[var(--op-ink)]"}`}><Icon d={u.icon} size={17} width={1.8} /></span>
+                  <span className="flex min-w-0 flex-col gap-0.5">
+                    <span className={`text-[13px] font-semibold ${on ? "text-[var(--op-rust)]" : "text-[var(--op-ink)]"}`}>{u.label}</span>
+                    <span className="text-xs leading-snug text-[var(--op-muted)]">{u.sub}</span>
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+          {use === "send" && <span className="text-xs leading-snug text-[var(--op-muted)]">It can only send templates and check if they arrived. It can’t open your contacts or chats.</span>}
         </div>
+        {use === "sdk" && (
+          <div role="group" aria-label="What it can do" className="flex flex-col gap-1.5">
+            <span className="text-xs font-semibold text-[var(--op-ink-2)]">What it can do<Required /></span>
+            <span role={noAccess ? "alert" : undefined} className={`text-xs leading-snug ${noAccess ? "text-[var(--op-bad)]" : "text-[var(--op-muted)]"}`}>{noAccess ? "Pick at least one." : "Pick only what your code needs."}</span>
+            {scopes.map((s) => <ScopeRow key={s.key} scope={s} on={picked.includes(s.key)} onChange={toggle(s.key)} />)}
+          </div>
+        )}
         {sends && (
           <div className="flex flex-col gap-1.5">
             <CodePicker country={country} onPick={setCountry} input={`${field} cursor-pointer`} labelCls="flex flex-col gap-1.5 text-xs font-semibold text-[var(--op-ink-2)]" />
-            <span className="text-xs leading-snug text-[var(--op-muted)]">Added to phone numbers sent without one.</span>
+            <span className="text-xs leading-snug text-[var(--op-muted)]">If a phone number has no country code, we add +{country.dial}.</span>
           </div>
         )}
         <div className="flex flex-col gap-1.5">
@@ -248,6 +280,7 @@ export function TokensSheet({ tokens, scopes, suggested, onChanged, onClose }: {
           <div className="self-start">
             <Segmented label="Expires" options={EXPIRY} value={expiry} onChange={setExpiry} />
           </div>
+          <span className="text-xs leading-snug text-[var(--op-muted)]">{expiry ? `It stops working on ${lastDay(Number(expiry))}. Make a new one before then.` : "It works until you revoke it."}</span>
         </div>
         {error && <p role="alert" className="m-0 rounded-2xl bg-[var(--op-bad-bg)] px-4 py-3 text-[13px] text-[var(--op-bad)]">{error}</p>}
       </FormCard>

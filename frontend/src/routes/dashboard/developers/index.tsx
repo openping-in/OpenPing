@@ -49,7 +49,7 @@ function Developers() {
       {/* Hidden, not removed: a new token and a running test survive a look at the SDKs. */}
       <div hidden={tab === "sdks"}><SendTab onTokenMade={loadTokens} /></div>
       {tab === "sdks" && <SdkTab onTokens={() => show("tokens")} />}
-      {hash === "tokens" && tokens && <TokensSheet tokens={tokens} scopes={scopes} suggested={tab === "sdks" ? "contacts:read" : "send"} onChanged={loadTokens} onClose={() => show(tab)} />}
+      {hash === "tokens" && tokens && <TokensSheet tokens={tokens} scopes={scopes} startWith={tab === "sdks" ? "sdk" : "send"} onChanged={loadTokens} onClose={() => show(tab)} />}
     </div>
   )
 }
