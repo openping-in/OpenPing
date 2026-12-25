@@ -45,6 +45,9 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
         authorization = request.headers.get("authorization", "")
         if authorization[:7].lower() == "bearer ":
             return await self._api_token(request, call_next, authorization[7:].strip())
+        # Links leak (history, logs, chats), so only a token that can do nothing else may be in one.
+        if request.method == "GET" and "token" in request.query_params and token_scopes.needed("GET", request.url.path) == "send":
+            return await self._api_token(request, call_next, request.query_params["token"], in_link=True)
 
         token = request.cookies.get(settings.jwt_cookie_name)
         if not token:
@@ -85,7 +88,8 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
 
         return await call_next(request)
 
-    async def _api_token(self, request: Request, call_next: RequestResponseEndpoint, token: str) -> Response:
+    async def _api_token(self, request: Request, call_next: RequestResponseEndpoint, token: str,
+                         in_link: bool = False) -> Response:
         """No CSRF check: browsers never attach an Authorization header on their own."""
         needed = token_scopes.needed(request.method, request.url.path)
         if needed is None:
@@ -108,6 +112,8 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
             return JSONResponse(status_code=401, content={"detail": "Invalid or expired API token"})
         if needed != token_scopes.ANY_TOKEN and needed not in scopes:
             return JSONResponse(status_code=403, content={"detail": f"This token needs the {needed} scope"})
+        if in_link and scopes != ["send"]:
+            return JSONResponse(status_code=403, content={"detail": "A token in a link may only have the Send by API access"})
 
         request.state.user = user
         request.state.session_id = None

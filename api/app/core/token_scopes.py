@@ -32,6 +32,8 @@ CATALOG = (
     Scope("inbox:write", "Send messages", "Start chats, reply and send attachments",
           ("POST /inbox/conversations", "POST /inbox/conversations/{id}/messages", "POST /inbox/conversations/{id}/read",
            "POST /inbox/media", "POST /inbox/media/{id}/retry")),
+    Scope("send", "Send by API", "Send a template to a phone number and check if it arrived. The only access that works inside a link",
+          ("POST /send", "GET /send", "GET /send/{id}")),
 )
 KEYS = tuple(scope.key for scope in CATALOG)
 

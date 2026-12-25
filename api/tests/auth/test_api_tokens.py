@@ -84,6 +84,14 @@ async def checks(transport, fail) -> None:
     if (await browser.post("/auth/tokens", json={"name": "x", "scopes": ["contacts:read"], "expires_in_days": 0})).status_code != 422:
         fail("expiry is 1 to 365 days")
 
+    coded = (await browser.post("/auth/tokens", json={"name": "code", "scopes": ["send"], "country_code": "+91"})).json()
+    if coded["country_code"] != "91" or (await browser.get("/auth/tokens")).json()["tokens"][0]["country_code"] != "91":
+        fail(f"a token keeps its country code: {coded}")
+    await browser.delete(f"/auth/tokens/{coded['id']}")
+    for code in ("", "0", "999", "800", "india"):
+        if (await browser.post("/auth/tokens", json={"name": "x", "scopes": ["send"], "country_code": code})).status_code != 422:
+            fail(f"{code!r} isn't a country code")
+
     for scopes in ([], ["contacts:delete"], None):
         if (await browser.post("/auth/tokens", json={"name": "x", "scopes": scopes})).status_code != 422:
             fail(f"a token needs scopes that exist, not {scopes}")
@@ -91,7 +99,8 @@ async def checks(transport, fail) -> None:
     # Each token against one route per scope: only its own answers.
     probes = {"contacts:read": ("GET", "/contacts"), "contacts:write": ("POST", "/contacts"), "templates:read": ("GET", "/templates"),
               "broadcasts:read": ("GET", "/broadcasts"), "broadcasts:write": ("POST", "/broadcasts"),
-              "inbox:read": ("GET", "/inbox/conversations"), "inbox:write": ("POST", "/inbox/conversations")}
+              "inbox:read": ("GET", "/inbox/conversations"), "inbox:write": ("POST", "/inbox/conversations"),
+              "send": ("POST", "/send")}
     if set(probes) != set(token_scopes.KEYS):
         fail("probe every scope")
     for scope in probes:
@@ -148,8 +157,8 @@ async def upgrades(transport, fail) -> None:
     async with engine.begin() as conn:
         await conn.execute(sql_text("ALTER TABLE api_tokens DROP COLUMN scopes"))
     await init_db()
-    if (await browser.get("/auth/tokens")).json()["tokens"][0]["scopes"] != list(token_scopes.KEYS):
-        fail("a token from before scopes should get every scope")
+    if (await browser.get("/auth/tokens")).json()["tokens"][0]["scopes"] != [k for k in token_scopes.KEYS if k != "send"]:
+        fail("a token from before scopes should get every scope there was then")
     if (await bearer(transport, old["token"]).delete("/whatsapp/connection")).status_code != 403:
         fail("…but not the WhatsApp connection")
     async with engine.begin() as conn:
