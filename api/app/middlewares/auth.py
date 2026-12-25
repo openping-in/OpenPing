@@ -97,9 +97,9 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
             tokens = ApiTokenRepository(session)
             row = await tokens.by_hash(hash_api_token(token))
             now = datetime.now(timezone.utc)
-            user, scopes = None, []
+            user, scopes, country_code = None, [], None
             if row is not None and (row.expires_at is None or row.expires_at > now):
-                user_id, scopes = row.user_id, row.scopes  # read before the touch's commit expires the row
+                user_id, scopes, country_code = row.user_id, row.scopes, row.country_code  # read before the touch's commit expires the row
                 if row.last_used_at is None or now - row.last_used_at > _TOUCH_AFTER:
                     await tokens.touch(row.id, now)
                 user = await UserRepository(session).get(user_id)
@@ -112,4 +112,5 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
         request.state.user = user
         request.state.session_id = None
         request.state.api_token = True
+        request.state.country_code = country_code
         return await call_next(request)
