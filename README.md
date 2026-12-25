@@ -177,7 +177,6 @@ The full development template is [api/.env.example](api/.env.example).
 | `DEFAULT_COUNTRY_CODE` | Prefix for imported local numbers; defaults to `91` |
 | `BROADCAST_RATE_LIMIT` | Lower the sending rate; `0` follows the provider limit |
 | `BROADCAST_CONCURRENCY` | Cap in-flight sends; `0` selects automatically |
-| `INBOX_REPLIES_ENABLED` | Enable outbound inbox replies; defaults to `false` |
 | `INBOX_MEDIA_ENABLED` | Enable inbox media; defaults to `false` |
 | `DISCORD_TOKEN` | Turn on the Discord bot; empty keeps it off |
 

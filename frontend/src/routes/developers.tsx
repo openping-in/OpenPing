@@ -43,7 +43,6 @@ const SETTINGS = [
   ["PUBLIC_API_URL", "Public API origin shown during webhook setup"],
   ["DEFAULT_COUNTRY_CODE", "Prefix for imported local numbers"],
   ["BROADCAST_RATE_LIMIT", "Lower the sending rate; 0 follows Meta"],
-  ["INBOX_REPLIES_ENABLED", "Turn on replies from the inbox"],
   ["INBOX_MEDIA_ENABLED", "Turn on attachments in the inbox"],
 ]
 

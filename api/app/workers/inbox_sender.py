@@ -106,8 +106,6 @@ async def build_dispatch(session, conversation, body):
 
 async def stage(session, cid, actor, body):
     """Store the reply and add it to the number's waiting list. Returns its message key."""
-    if not settings.inbox_replies_enabled:
-        raise HTTPException(409, "Replies are not enabled for this deployment")
     repo = InboxRepository(session)
     conversation = await scoped_conversation(session, cid)
     await validate(session, conversation, body)
@@ -226,8 +224,6 @@ async def send_replies(number):
 
 async def drain(number):
     """Caller holds the number's sender turn. Sends waiting replies, oldest first; returns how many."""
-    if not settings.inbox_replies_enabled:
-        return 0
     # Only the turn's holder sends, so a reply already marked sending was interrupted mid-call.
     for mid in await pending.interrupted(number):
         await settle_interrupted(mid)

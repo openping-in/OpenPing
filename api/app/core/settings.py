@@ -10,8 +10,9 @@ _DEFAULT_CREDENTIALS_KEY = "change-me-too"
 _CREDENTIALS_KEY_MIN_LENGTH = 32
 # What development encrypts with when no key is set.
 PUBLIC_CREDENTIALS_KEYS = ("", _DEFAULT_CREDENTIALS_KEY)
-# Settings removed with email verification.
-_RETIRED = {"email_verification_required", "smtp_host", "smtp_port", "smtp_username", "smtp_password", "smtp_from", "smtp_starttls"}
+# Removed settings: email verification's, and the switch for inbox replies, which are always on.
+_RETIRED = {"inbox_replies_enabled", "email_verification_required", "smtp_host", "smtp_port", "smtp_username", "smtp_password", "smtp_from",
+            "smtp_starttls"}
 
 
 class Settings(BaseSettings):
@@ -75,7 +76,6 @@ class Settings(BaseSettings):
     # files no reply uses. The API and the flow worker must both see this directory.
     flow_media_dir: str = "data/flow-media"
     inbox_contact_actor_id: str | None = None
-    inbox_replies_enabled: bool = False
     inbox_media_enabled: bool = False
     # Enable only after the pinned version/account contract is verified live.
     inbox_reactions_enabled: bool = False
@@ -195,7 +195,7 @@ if __name__ == "__main__":
             env.flush()
             return Settings(_env_file=env.name)
 
-    load("SMTP_HOST=mail\nsmtp_port=25\nEMAIL_VERIFICATION_REQUIRED=true\n")
+    load("SMTP_HOST=mail\nsmtp_port=25\nEMAIL_VERIFICATION_REQUIRED=true\nINBOX_REPLIES_ENABLED=false\n")
     try:
         load("APP_ENVIRONMENT=production\n")
     except ValidationError:

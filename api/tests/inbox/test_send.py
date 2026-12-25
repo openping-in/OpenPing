@@ -45,7 +45,6 @@ async def run():
     from app import main
     settings.jwt_secret_key = "send-tests-secret-with-at-least-32-bytes"
     settings.meta_waba_id, settings.meta_phone_number_id = "send-waba", "send-number"
-    settings.inbox_replies_enabled = True
     from app.core import whatsapp_connection as connections
     connections._configured.meta_credentials_source = "database"
     await init_db()

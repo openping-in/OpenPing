@@ -49,7 +49,6 @@ async def run(count, report):
     from app.core import whatsapp_connection as connections
     connections._configured.meta_credentials_source = "database"  # the seeded connection row, never the developer .env
     settings.jwt_secret_key = "load-only-secret-with-at-least-32-bytes"
-    settings.inbox_replies_enabled = True
     settings.broadcast_rate_limit = 0
     settings.inbox_broadcast_slice_seconds = 1
     ingress.QUEUE = "openping.tests.inbox.load." + uuid4().hex
