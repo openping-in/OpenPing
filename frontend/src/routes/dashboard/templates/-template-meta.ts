@@ -1,6 +1,6 @@
 // How the templates list talks about a template: plain-language status, what went wrong, and when.
 import type { TemplateComponents } from "@/lib/template-preview";
-import type { TemplateCategory } from "@/stores/template-builder";
+import { variableTokens, type TemplateCategory } from "@/stores/template-builder";
 
 export type Template = {
   id: string;
@@ -246,3 +246,21 @@ export function look(t: Pick<Template, "name" | "category" | "components">) {
 }
 
 export const ALERT_ICON = ICONS.alert;
+
+/** Send-time values taken from the examples the template was approved with, so a test needs no
+ *  typing. A link button's example is the whole URL; only the part after the fixed prefix varies. */
+export function exampleVariables(c: TemplateComponents | null) {
+  const pair = (tokens: string[], values: (string | null | undefined)[]) =>
+    Object.fromEntries(tokens.flatMap((token, i) => (values[i] ? [[token, values[i]]] : [])));
+  return {
+    header: c?.header?.format === "TEXT" ? pair(variableTokens(c.header.text ?? ""), [c.header.example]) : {},
+    body: pair(variableTokens(c?.body?.text ?? ""), c?.body?.examples ?? []),
+    buttons: Object.fromEntries(
+      (c?.buttons ?? []).flatMap((b, i) => {
+        if (b.type !== "URL" || !b.url || !b.example || !variableTokens(b.url).length) return [];
+        const prefix = b.url.split("{{")[0];
+        return [[String(i), b.example.startsWith(prefix) ? b.example.slice(prefix.length) : b.example]];
+      }),
+    ),
+  };
+}

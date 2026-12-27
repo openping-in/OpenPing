@@ -1,4 +1,8 @@
 import re
+from typing import Annotated
+
+import phonenumbers
+from pydantic import AfterValidator
 
 from app.core.settings import settings
 
@@ -16,6 +20,17 @@ _REQUIRED_FIELDS = {"name", "phone_number"}
 # (and the US and UK); a default country with other lengths needs a setting.
 _NATIONAL_DIGITS = 10
 _MAX_DIGITS = 15  # E.164
+
+
+def _dialing_code(value: str) -> str:
+    code = value.strip().removeprefix("+")
+    # "ZZ" is no country, "001" a code without one, such as +800.
+    if not re.fullmatch(r"[1-9][0-9]{0,2}", code) or phonenumbers.region_code_for_country_code(int(code)) in ("ZZ", "001"):
+        raise ValueError("Use a country code, such as 91")
+    return code
+
+
+DialingCode = Annotated[str, AfterValidator(_dialing_code)]
 
 
 def normalize_phone(country_code: str | None, number: str | None) -> dict | None:

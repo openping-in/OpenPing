@@ -99,7 +99,7 @@ function BroadcastPage() {
         });
         const data = await res.json().catch(() => ({}));
         if (cancelled) return;
-        if (!res.ok) throw new Error(formatError(data.detail, "Could not load broadcast"));
+        if (!res.ok) throw new Error(formatError(data.detail, "Could not load the campaign"));
         setBroadcast(data.broadcast);
         setCounts(data.counts ?? {});
         setRaw(data);
@@ -117,7 +117,7 @@ function BroadcastPage() {
           !(data.counts?.SENT ?? 0);
       } catch (e) {
         if (!cancelled) {
-          const message = e instanceof Error ? e.message : "Could not load broadcast";
+          const message = e instanceof Error ? e.message : "Could not load the campaign";
           setLoadError(message);
           if (clicked.current) toast.error(message);
           // The rows on screen belong to the previous filter or search, so they'd read as matches.
@@ -159,10 +159,9 @@ function BroadcastPage() {
     if (
       includeUnknown &&
       !(await confirmAction(
-        "Send again to unconfirmed recipients?",
-        `${unknown} recipient(s) were handed to WhatsApp but their outcome was ` +
-          "never recorded. Meta may already have delivered them. Re-sending " +
-          "could send a duplicate and will be charged again.",
+        "Send again to these people?",
+        `We never heard back about ${unknown.toLocaleString()} ${unknown === 1 ? "person" : "people"}, so they may already have the message. ` +
+          "Sending again could reach them twice, and Meta charges for each message.",
         "Send again",
       ))
     ) {
@@ -174,9 +173,9 @@ function BroadcastPage() {
   async function onCancel() {
     if (
       !(await confirmAction(
-        "Cancel this broadcast?",
-        "Recipients not yet sent to will never be messaged, and it cannot be resumed.",
-        "Cancel broadcast",
+        "Cancel this campaign?",
+        `${pending.toLocaleString()} ${pending === 1 ? "person who hasn't" : "people who haven't"} been messaged yet will never get it. You can't undo this.`,
+        "Cancel campaign",
       ))
     ) {
       return;
@@ -193,7 +192,7 @@ function BroadcastPage() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        toast.error(formatError(data.detail, "Could not update the broadcast"));
+        toast.error(formatError(data.detail, "Could not update the campaign"));
         return;
       }
       toast.success(data.message ?? fallback);
@@ -259,14 +258,14 @@ function BroadcastPage() {
             <button type="button" className={`${pill} border-[var(--op-rust)] bg-transparent text-[var(--op-rust)]`} onClick={() => act("pause", "Paused")} disabled={busy}>Pause</button>
           ) : null}
           {pending > 0 && (status === "PAUSED" || status === "FAILED") ? (
-            <button type="button" className={`${pill} border-[#C2410C] bg-[#C2410C] text-white`} onClick={() => onRetry()} disabled={busy}>{`Resume ${pending} pending`}</button>
+            <button type="button" className={`${pill} border-[#C2410C] bg-[#C2410C] text-white`} onClick={() => onRetry()} disabled={busy}>{`Send to the ${pending.toLocaleString()} left`}</button>
           ) : null}
           {unknown > 0 && idle ? (
-            <button type="button" className={`${pill} border-[var(--op-rust)] bg-transparent text-[var(--op-rust)]`} onClick={() => onRetry(true)} disabled={busy}>{`Re-send ${unknown} unknown`}</button>
+            <button type="button" className={`${pill} border-[var(--op-rust)] bg-transparent text-[var(--op-rust)]`} onClick={() => onRetry(true)} disabled={busy}>{`Send again to ${unknown.toLocaleString()} unconfirmed`}</button>
           ) : null}
           {raw && <BroadcastActions detail={raw} className={pill} />}
           {status === "QUEUED" || status === "SENDING" || status === "WAITING" || status === "PAUSED" ? (
-            <button type="button" className={`${pill} border-[var(--op-bad-line)] bg-[var(--op-bad-bg)] text-[var(--op-bad)]`} onClick={onCancel} disabled={busy}>Cancel</button>
+            <button type="button" className={`${pill} border-[var(--op-bad-line)] bg-[var(--op-bad-bg)] text-[var(--op-bad)]`} onClick={onCancel} disabled={busy}>Cancel campaign</button>
           ) : null}
           <RefreshButton busy={refreshing} onClick={refresh} className={`${pill} border-[var(--op-line-3)] bg-[var(--op-card)] text-[var(--op-ink)]`} />
           {broadcast ? (
@@ -301,13 +300,12 @@ function BroadcastPage() {
         <h2 className="m-0 text-[17px] font-semibold tracking-[-0.01em]">Delivery</h2>
         <DeliveryBar counts={counts} total={broadcast?.total ?? 0} />
         <p className="m-0 text-xs leading-relaxed text-[var(--op-muted)]">
-          <strong>Sent</strong> means Meta accepted the message. <strong>Delivered</strong> and <strong>read</strong> arrive later, by
-          webhook, and a sent message can still turn into a failure then, most often Meta's per-person marketing cap.
+          <strong>Sent</strong> means Meta accepted the message. <strong>Delivered</strong> and <strong>read</strong> follow later. A sent
+          message can still fail, most often because that person already got many marketing messages.
           {unknown > 0 ? (
             <>
               {" "}
-              <strong>Unknown</strong> means a send was interrupted after the recipient was handed to WhatsApp but before the result
-              was written down; re-sending one may duplicate it.
+              <strong>Unconfirmed</strong> means sending stopped before we heard back. Sending again may reach that person twice.
             </>
           ) : null}
           {counts.SKIPPED ? (
@@ -355,7 +353,7 @@ function BroadcastPage() {
             ))}
           </div>
         )}
-        <div className="overflow-x-auto">
+        <div className="relative overflow-x-auto">
           <table className="w-full min-w-[860px] border-collapse text-[13px]">
             <thead>
               <tr className="text-left text-[var(--op-muted)]">

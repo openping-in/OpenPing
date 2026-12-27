@@ -8,6 +8,7 @@ from sqlmodel import SQLModel
 from app.core import token_scopes
 from app.core.security import PASSWORD_MAX_BYTES, PASSWORD_MIN_LENGTH
 from app.models.users import Address, PhoneNumber
+from app.utils.contact_parser import DialingCode
 
 
 def _new_password(value: str) -> str:
@@ -156,6 +157,8 @@ class CreateApiTokenRequest(SQLModel):
     scopes: list[str]
     # None never expires.
     expires_in_days: Optional[int] = None
+    # Added to numbers POST /send gets without one, such as 91.
+    country_code: Optional[DialingCode] = None
 
     @field_validator("name", mode="before")
     @classmethod

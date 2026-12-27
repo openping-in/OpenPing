@@ -1,7 +1,9 @@
-import { Link } from "@tanstack/react-router";
+import { Link, useBlocker } from "@tanstack/react-router";
 import { GalleryHorizontal, KeyRound, LayoutGrid, MessageSquareText, Package, PhoneCall, Store, Timer, type LucideIcon } from "lucide-react";
 
-import { BackHeader, BackIcon, backBtn, card } from "@/components/op";
+import { useState } from "react";
+
+import { BackHeader, BackIcon, backBtn, card, confirmAction } from "@/components/op";
 import { Button } from "@/components/ui/button";
 import { Dropdown } from "@/components/ui/dropdown";
 import { usePreviewWidth } from "@/lib/use-preview-width";
@@ -19,6 +21,7 @@ import {
 
 import { Extra, Icon, Note, Section, Required, field, hintCls, labelCls } from "./-form-parts";
 import { LANGUAGES, languageLabel } from "./-template-meta";
+import { FieldProblem } from "./-field-problem";
 import { templateChecks } from "./-template-checks";
 import {
   AuthenticationFields,
@@ -42,8 +45,8 @@ const KINDS: { type: TemplateType; label: string; sub: string; icon: LucideIcon;
 ];
 
 const CATEGORIES: { id: TemplateCategory; label: string; hint: string }[] = [
-  { id: "MARKETING", label: "Marketing", hint: "Offers, news and reminders to come back." },
-  { id: "UTILITY", label: "Utility", hint: "Updates about something they did, like an order or booking." },
+  { id: "MARKETING", label: "Marketing", hint: "Offers, news and reminders to come back. Usually the most expensive to send." },
+  { id: "UTILITY", label: "Utility", hint: "Updates about something they did, like an order or booking. No offers: Meta rejects or moves those to Marketing." },
   { id: "AUTHENTICATION", label: "Authentication", hint: "One-time codes only." },
 ];
 
@@ -57,7 +60,7 @@ export interface TemplateFormProps {
   error: string;
   /** Name and language are immutable once a template exists on Meta. */
   lockIdentity?: boolean;
-  notice?: string;
+  notice?: React.ReactNode;
   /** Names already used in this language, so the form can warn before Meta does. */
   takenNames?: Set<string>;
   onSubmit: () => void;
@@ -66,6 +69,14 @@ export interface TemplateFormProps {
 export function TemplateForm({ title, subtitle, badge, submitLabel, saving, error, lockIdentity = false, notice, takenNames, onSubmit }: TemplateFormProps) {
   const s = useTemplateBuilder();
   const preview = usePreviewWidth();
+  // Set by typing anywhere in the form: leaving would lose it, because nothing is saved until submit.
+  const [typed, setTyped] = useState(false);
+  useBlocker({
+    disabled: !typed || saving,
+    enableBeforeUnload: () => typed,
+    shouldBlockFn: async () =>
+      !(await confirmAction("Leave without saving?", "This template isn't saved yet. If you leave now, what you wrote is lost.", "Leave", { cancel: "Keep editing", danger: true })),
+  });
   const rules = TYPE_RULES[s.templateType];
   const isAuth = s.templateType === "AUTHENTICATION";
 
@@ -107,10 +118,10 @@ export function TemplateForm({ title, subtitle, badge, submitLabel, saving, erro
           {error}
         </p>
       )}
-      {notice && <Note>{notice}</Note>}
+      {notice && (typeof notice === "string" ? <Note>{notice}</Note> : notice)}
 
       <div className="grid items-start gap-4 lg:grid-cols-[1fr_var(--preview-w)]" style={preview.gridStyle}>
-        <div className="flex min-w-0 flex-col gap-4">
+        <div className="flex min-w-0 flex-col gap-4" onChangeCapture={() => setTyped(true)}>
           <Section n={1} title="Choose a type" sub="Most messages are Standard.">
             <div role="radiogroup" aria-label="Type of message" className="grid min-w-0 gap-2 sm:grid-cols-2 2xl:grid-cols-4">
               {KINDS.map((k) => {
@@ -246,6 +257,7 @@ export function TemplateForm({ title, subtitle, badge, submitLabel, saving, erro
                 {rules.buttons.length > 0 && (
                   <Extra title="Add buttons" hint="A link, phone number or quick reply people can tap." filled={s.buttons.length > 0}>
                     <ButtonFields allowed={rules.buttons} />
+                    {s.buttons.length > 0 && <FieldProblem area="buttons" />}
                   </Extra>
                 )}
                 {rules.footer && (
@@ -268,6 +280,8 @@ export function TemplateForm({ title, subtitle, badge, submitLabel, saving, erro
 
           <section aria-label="Before you submit" className={`${card} flex flex-col gap-3 p-5`}>
             {failing.length ? (
+              <>
+              <p className="m-0 text-sm font-medium">Before you can submit</p>
               <ul className="m-0 flex list-none flex-col gap-2 p-0">
                 {failing.map((c) => (
                   <li key={c.label} className="flex items-start gap-2 text-[13px] text-[var(--op-ink-2)]">
@@ -278,6 +292,7 @@ export function TemplateForm({ title, subtitle, badge, submitLabel, saving, erro
                   </li>
                 ))}
               </ul>
+              </>
             ) : (
               <p className="m-0 text-[13px] text-[var(--op-ok)]">All set. Meta usually reviews it within minutes, and you'll see the result on the Templates page.</p>
             )}

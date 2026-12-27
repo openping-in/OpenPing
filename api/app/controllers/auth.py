@@ -84,7 +84,7 @@ async def api_tokens(request: Request, service: ApiTokenService) -> dict:
 
 
 async def create_api_token(request: Request, body: CreateApiTokenRequest, service: ApiTokenService) -> dict:
-    return await service.create(current_user_id(request), body.name, body.scopes, body.expires_in_days)
+    return await service.create(current_user_id(request), body.name, body.scopes, body.expires_in_days, body.country_code)
 
 
 async def revoke_api_token(request: Request, token_id: str, service: ApiTokenService) -> dict:

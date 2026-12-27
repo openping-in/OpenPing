@@ -63,7 +63,6 @@ async def run():
         raise RuntimeError("Use a fresh openping_tests_* database")
     settings.inbox_media_dir = tempfile.mkdtemp(prefix="openping-instagram-tests-")
     settings.instagram_enabled = True
-    settings.inbox_replies_enabled = True
     settings.public_api_url = "https://api.example.test"
     await init_db()
     [actor] = await create("shop@example.test")

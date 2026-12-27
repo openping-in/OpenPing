@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 
 engine = create_async_engine(settings.database_url, echo=False)
 
+
 def load_models() -> None:
     """Register every table with SQLModel.metadata. Needed before create_all, and in any process
     that inserts rows, so foreign keys to tables it never imports (users) resolve."""

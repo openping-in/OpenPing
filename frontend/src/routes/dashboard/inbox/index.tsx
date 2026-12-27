@@ -573,9 +573,7 @@ function Inbox() {
         </div>
         {thread && !atBottom && <button type="button" onClick={() => scroll.current?.scrollTo({ top: scroll.current.scrollHeight, behavior: "smooth" })} className="relative z-10 -mt-12 mb-3 flex cursor-pointer items-center gap-1.5 self-center rounded-full border-0 bg-[var(--wa-bubble)] px-3.5 py-2 text-xs font-semibold text-[var(--wa-ink)] shadow-[0_2px_8px_rgba(11,20,26,0.25)]"><ArrowDown size={14} />Jump to latest{c && c.unread_count > 0 ? ` · ${c.unread_count} new` : ""}</button>}
         {thread && <div className="flex flex-col gap-2.5 bg-[var(--wa-bar)] px-3 py-2.5">
-          {thread.conversation.account.status !== "active" ? <p className="m-0 text-sm text-[var(--op-muted)]">{accountLabel(thread.conversation.account)} is {thread.conversation.account.status === "reconnect" ? "waiting to be reconnected in Settings" : "disconnected"}, so this chat can only be read.</p>
-            : thread.conversation.channel === "whatsapp" && !thread.conversation.phone ? null
-            : !thread.conversation.replies_enabled && <p className="m-0 text-sm text-[var(--op-muted)]">Receiving is enabled. Replies await deployment rollout.</p>}
+          {thread.conversation.account.status !== "active" && <p className="m-0 text-sm text-[var(--op-muted)]">{accountLabel(thread.conversation.account)} is {thread.conversation.account.status === "reconnect" ? "waiting to be reconnected in Settings" : "disconnected"}, so this chat can only be read.</p>}
           {over && <p role="alert" className="m-0 text-sm text-destructive">This is too long for {CHANNEL_NAME[thread.conversation.channel] ?? "this channel"}. Send it in parts.</p>}
           {thread.conversation.channel === "whatsapp" && !thread.conversation.phone && <p className="m-0 text-sm text-[var(--op-muted)]">This sender has no verified phone number. Replying is unavailable.</p>}
           {sendError && <p role="alert" className="m-0 text-sm text-destructive">{sendError}</p>}

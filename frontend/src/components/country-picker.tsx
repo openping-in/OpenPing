@@ -6,18 +6,22 @@ import { COUNTRIES, type Country } from "@/lib/countries";
 import { authInput, authLabel } from "@/components/auth-layout";
 
 // Searchable list: 238 countries is too many for a plain dropdown.
-export function CountryPicker({ label, selected, onPick, show, hideDial, input = authInput }: {
+export function CountryPicker({ label, selected, onPick, show, hideDial, input = authInput, labelCls = authLabel }: {
   label: string;
   selected?: Country;
   onPick: (c: Country) => void;
   show: (c: Country) => React.ReactNode;
   hideDial?: boolean;
   input?: string; // trigger styling, to match the form around it
+  labelCls?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const listRef = useRef<HTMLUListElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  // A modal <dialog> covers anything portalled to <body>: open the list inside it.
+  const [container, setContainer] = useState<HTMLElement | null>(null);
 
   const q = query.trim().toLowerCase().replace(/^\+/, "");
   const matches = q ? COUNTRIES.filter((c) => c.name.toLowerCase().includes(q) || c.dial.startsWith(q) || c.iso.toLowerCase() === q) : COUNTRIES;
@@ -28,6 +32,7 @@ export function CountryPicker({ label, selected, onPick, show, hideDial, input =
 
   function onOpenChange(next: boolean) {
     setOpen(next);
+    setContainer(trigger.current?.closest("dialog") ?? null);
     setQuery("");
     setActive(Math.max(0, selected ? COUNTRIES.indexOf(selected) : 0));
   }
@@ -46,14 +51,14 @@ export function CountryPicker({ label, selected, onPick, show, hideDial, input =
   }
 
   return (
-    <div className={`${authLabel} h-full`}>
+    <div className={`${labelCls} h-full`}>
       <span className="leading-tight">{label}</span>
       <Popover.Root open={open} onOpenChange={onOpenChange}>
-        <Popover.Trigger className={`${input} mt-auto flex cursor-pointer items-center justify-between gap-2 text-left`} aria-label={label}>
+        <Popover.Trigger ref={trigger} className={`${input} mt-auto flex cursor-pointer items-center justify-between gap-2 text-left`} aria-label={label}>
           <span className="truncate">{selected ? show(selected) : <span className="text-[var(--op-muted)]">Select</span>}</span>
           <ChevronDownIcon className="size-4 shrink-0 text-[var(--op-muted)]" />
         </Popover.Trigger>
-        <Popover.Portal>
+        <Popover.Portal container={container}>
           <Popover.Content
             align="start"
             sideOffset={6}

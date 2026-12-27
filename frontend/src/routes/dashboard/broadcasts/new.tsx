@@ -26,6 +26,7 @@ import { TemplatePreview } from "@/components/template-preview";
 import { LocationPaste } from "@/components/location-paste";
 import { Extra, MEDIA_SIZE_NOTE, Note, Required, Switch, field, hintCls } from "../templates/-form-parts";
 import { ImportContacts } from "../contacts/-import-contacts";
+import { CampaignSummary, StillNeeded, useSendingNumber } from "./-campaign-review";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -42,9 +43,11 @@ import { Label } from "@/components/ui/label";
 import { Dropdown } from "@/components/ui/dropdown";
 
 export const Route = createFileRoute("/dashboard/broadcasts/new")({
-  // ?contacts=1,2,3 comes from selecting people on the Contacts page.
-  validateSearch: (search: Record<string, unknown>): { contacts?: string } => ({
+  // ?contacts=1,2,3 comes from selecting people on the Contacts page; ?template=<id> from a
+  // template's "Use in campaign".
+  validateSearch: (search: Record<string, unknown>): { contacts?: string; template?: string } => ({
     contacts: typeof search.contacts === "string" || typeof search.contacts === "number" ? String(search.contacts) : undefined,
+    template: typeof search.template === "string" || typeof search.template === "number" ? String(search.template) : undefined,
   }),
   component: NewBroadcastPage,
 });
@@ -228,7 +231,7 @@ function VariableInput({
   return (
     <div className="grid gap-1.5">
       <Label className="font-mono text-xs">{label}</Label>
-      <div className="flex gap-2">
+      <div className="flex flex-col gap-2 sm:flex-row">
         <Dropdown
           aria-label={`Value for ${label}`}
           value={isReference ? value : CUSTOM}
@@ -237,15 +240,16 @@ function VariableInput({
             { value: CUSTOM, label: "Same text for everyone" },
             ...fields.map((field) => ({ value: `contact.${field}`, label: CONTACT_FIELD_LABELS[field] ?? field })),
           ]}
-          className="w-52 flex-none"
+          className="w-full flex-none sm:w-52"
         />
         {isReference ? (
           <div className="flex flex-1 items-center text-sm text-muted-foreground">
-            Filled in per recipient.
+            Each person gets their own.
           </div>
         ) : (
           <Input
             className="flex-1"
+            aria-label={`Text for ${label}`}
             value={value}
             placeholder="Text everyone sees"
             onChange={(e) => onChange(e.target.value)}
@@ -274,17 +278,17 @@ function forPreview(values: Record<string, string>): Record<string, PreviewValue
 function missingValues(required: RequiredVariables, { header, body, buttons }: Values): string[] {
   const missing: string[] = [];
   for (const token of required.header.tokens)
-    if (!header[token]?.trim()) missing.push(`fill in title {{${token}}}`);
+    if (!header[token]?.trim()) missing.push(`the title blank {{${token}}}`);
   if (required.header.media && !required.header.sample && !header.media_id?.trim())
-    missing.push(`add the ${(required.header.format ?? "media").toLowerCase()}`);
+    missing.push(`the ${(required.header.format ?? "media").toLowerCase()} to send`);
   for (const token of required.body.tokens)
-    if (!body[token]?.trim()) missing.push(`fill in message {{${token}}}`);
+    if (!body[token]?.trim()) missing.push(`the message blank {{${token}}}`);
   for (const button of required.buttons)
-    if (!buttons[String(button.index)]?.trim()) missing.push(`fill in ${button.label || "the button value"}`);
+    if (!buttons[String(button.index)]?.trim()) missing.push(button.label ? `a value for the “${button.label}” button` : "a value for the button");
   if (required.header.location)
     for (const key of ["latitude", "longitude"])
       if (!header[key]?.trim() || Number.isNaN(Number(header[key])))
-        missing.push(`add the location ${key}`);
+        missing.push(`the location ${key}`);
   return missing;
 }
 
@@ -298,6 +302,7 @@ const MEDIA_ACCEPT: Record<string, string> = {
 function NewBroadcastPage() {
   const preview = usePreviewWidth();
   const navigate = useNavigate();
+  const from = useSendingNumber();
 
   const [templates, setTemplates] = useState<SendableTemplate[]>([]);
   const [templatesLoaded, setTemplatesLoaded] = useState(false);
@@ -315,11 +320,11 @@ function NewBroadcastPage() {
   const mediaUploadVersion = useRef(0);
   // Reuse one create key per page visit so double-clicks and lost-response retries cannot create
   // duplicate sends.
-  const requestKey = useRef(`${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  const [requestKey] = useState(() => `${Date.now()}-${Math.random().toString(36).slice(2)}`);
   const [body, setBody] = useState<Record<string, string>>({});
   const [buttons, setButtons] = useState<Record<string, string>>({});
 
-  const { contacts: picked } = Route.useSearch();
+  const { contacts: picked, template: preset } = Route.useSearch();
   const pickedIds = (picked ?? "").split(",").filter((id) => /^[0-9a-f-]{36}$/i.test(id));
   const [audience, setAudience] = useState<"upload" | "selected">(pickedIds.length ? "selected" : "upload");
   const [uploads, setUploads] = useState<Upload[]>([]);
@@ -346,12 +351,18 @@ function NewBroadcastPage() {
         const d = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(formatError(d.detail, "Could not load templates"));
         setTemplates(d.templates ?? []);
+        // "Use in campaign" on a template arrives with it picked.
+        const start = (d.templates as SendableTemplate[] | undefined)?.find((t) => String(t.id) === preset);
+        if (start) {
+          setTemplateId(String(start.id));
+          setButtons(Object.fromEntries(start.variables.buttons.filter((b) => b.default).map((b) => [String(b.index), b.default as string])));
+        }
       })
       .catch((e) =>
         setLoadError(e instanceof Error ? e.message : "Could not load templates"),
       )
       .finally(() => setTemplatesLoaded(true));
-  }, []);
+  }, [preset]);
 
   useEffect(() => {
     fetch(`${API}/broadcasts/allowance`, { credentials: "include" })
@@ -458,23 +469,31 @@ function NewBroadcastPage() {
 
   // What each step still needs, so a disabled button always says why.
   const todoWho = [
-    !name.trim() && "add a campaign name",
-    !recipientCount && "choose who to send to",
-    limitChoiceMissing && "choose what to do about your daily sending limit",
-  ].filter(Boolean);
+    !name.trim() && "a campaign name",
+    !recipientCount && "people to send to",
+    limitChoiceMissing && "your choice about the daily sending limit",
+  ].filter((x): x is string => !!x);
   const todoMessage = [
-    !template && "choose a template",
-    template && !template.sendable && (template.reason ?? "choose a template that can be sent"),
-    uploadingMedia && "wait for the attachment to upload",
+    !template && "a message template",
+    template && !template.sendable && (template.reason ?? "a template that can be sent"),
+    uploadingMedia && "the file, which is still uploading",
     ...missing,
-  ].filter(Boolean);
+  ].filter((x): x is string => !!x);
   const todoSend = [
-    sendLater && !scheduledDate && "pick a day and time",
-    scheduleInPast && "pick a later time",
-    !!scheduledDate && !!scheduleLimit && scheduledDate > scheduleLimit && "pick an earlier day or time",
-    marketing && !consent && "confirm these contacts agreed to marketing messages",
-  ].filter(Boolean);
+    sendLater && !scheduledDate && "a day and time",
+    scheduleInPast && "a time that is still ahead",
+    !!scheduledDate && !!scheduleLimit && scheduledDate > scheduleLimit && "an earlier day or time",
+    marketing && !consent && "your confirmation that these people agreed to marketing messages",
+  ].filter((x): x is string => !!x);
   const blocked = todoWho.length + todoMessage.length + todoSend.length > 0;
+
+  // One line on who gets it, for the review and the last question before it sends.
+  const recipients = `${audience === "upload" && chosenUploads.length > 1 ? "Up to " : ""}${contactCount(recipientCount)}`;
+  const recipientsNote = [
+    audience === "upload" ? chosenUploads.map((u) => u.file_name).join(", ") : "Chosen on your Contacts page",
+    overAllowance && onLimit === "skip" ? `only the first ${available?.toLocaleString()} today, the rest are skipped` : "people who opted out are skipped",
+  ].filter(Boolean).join(" · ");
+  const sendTime = scheduledDate?.toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 
   function pickDay(day: string) {
     const times = timeOptions(day, new Date(), scheduleLimit);
@@ -544,12 +563,12 @@ function NewBroadcastPage() {
 
   async function onSend() {
     if (!template) return;
-    const count = contactCount(recipientCount);
-    const when = scheduledDate?.toLocaleString([], { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+    const who = recipients[0].toLowerCase() + recipients.slice(1);
     const confirmed = await confirmAction(
-      when ? `Schedule for ${count}?` : `Send to ${count} now?`,
-      `“${name.trim()}” sends ${template.name} ${when ? `on ${when}` : "right away"}.`,
-      when ? "Schedule" : "Send now",
+      sendTime ? `Schedule for ${who}?` : `Send to ${who} now?`,
+      `${recipients} will get “${template.name}”${from ? ` from ${from}` : ""}, ${sendTime ? `on ${sendTime}` : "right away"}. ` +
+        (sendTime ? "You can cancel it until it starts." : "Messages that are already sent can't be taken back."),
+      sendTime ? "Schedule" : "Send now",
     );
     if (!confirmed) return;
     setSending(true);
@@ -557,7 +576,7 @@ function NewBroadcastPage() {
       const res = await fetch(`${API}/broadcasts`, {
         method: "POST",
         credentials: "include",
-        headers: { "Content-Type": "application/json", "Idempotency-Key": requestKey.current },
+        headers: { "Content-Type": "application/json", "Idempotency-Key": requestKey },
         body: JSON.stringify({
           name: name.trim(),
           template_id: template.id,
@@ -575,10 +594,10 @@ function NewBroadcastPage() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        toast.error(formatError(data.detail, "Could not start the broadcast"));
+        toast.error(formatError(data.detail, "Could not start the campaign"));
         return;
       }
-      toast.success(data.message ?? "Broadcast queued");
+      toast.success(data.message ?? "Campaign started");
       navigate({
         to: "/dashboard/broadcasts/$id",
         params: { id: String(data.broadcast.id) },
@@ -602,7 +621,7 @@ function NewBroadcastPage() {
       <BackHeader
         back={<Link to="/dashboard/broadcasts" aria-label="Back to campaigns" className={backBtn}><BackIcon /></Link>}
         title="New campaign"
-        subtitle="Send a WhatsApp message to a list of people."
+        subtitle={`Step ${openStep} of 3 · ${["Choose who gets it", "Choose the message", "Check it and send"][openStep - 1]}`}
       />
       <div className="grid items-start gap-4 lg:grid-cols-[1fr_var(--preview-w)]" style={preview.gridStyle}>
       <div className="flex min-w-0 flex-col gap-4">
@@ -612,7 +631,7 @@ function NewBroadcastPage() {
         sub="Name this campaign and choose who gets it."
         open={openStep === 1}
         done={!todoWho.length}
-        summary={todoWho.length ? `To continue: ${todoWho.join(", ")}.` : `${name.trim()} · ${audience === "upload" ? `${chosenUploads.length === 1 ? chosenUploads[0].file_name : `${chosenUploads.length} files`} · ` : ""}${contactCount(recipientCount)}`}
+        summary={todoWho.length ? `Still needed: ${todoWho.join(", ")}.` : `${name.trim()} · ${audience === "upload" ? `${chosenUploads.length === 1 ? chosenUploads[0].file_name : `${chosenUploads.length} files`} · ` : ""}${contactCount(recipientCount)}`}
         alwaysEditable
         onEdit={() => setOpenStep(1)}
       >
@@ -620,7 +639,7 @@ function NewBroadcastPage() {
         <div className="grid gap-1.5">
           <Label htmlFor="broadcast-name" className="flex items-center gap-1.5">
             <TagIcon aria-hidden="true" className="size-3.5 text-[#C2410C]" />
-            Campaign Name
+            Campaign name
           </Label>
           <Input
             id="broadcast-name"
@@ -675,7 +694,7 @@ function NewBroadcastPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
-                      <Button id="broadcast-file" type="button" variant="outline" className="min-w-0 flex-1 justify-between font-normal sm:min-w-72">
+                      <Button id="broadcast-file" type="button" variant="outline" className="min-w-0 flex-[1_1_100%] justify-between font-normal sm:min-w-72 sm:flex-1">
                         <span className="flex min-w-0 items-center gap-2">
                           <FileIcon aria-hidden="true" className="size-4 flex-none text-[#C2410C]" />
                           <span className={`truncate ${chosenUploads.length ? "" : "text-muted-foreground"}`}>
@@ -797,10 +816,8 @@ function NewBroadcastPage() {
           </Note>
         ) : null}
 
-        <div className="flex flex-wrap items-center justify-end gap-3">
-          {todoWho.length ? <p className={`m-0 min-w-52 flex-1 ${hintCls}`}>To continue: {todoWho.join(", ")}.</p> : null}
-          <Button type="button" disabled={todoWho.length > 0} onClick={() => setOpenStep(2)}>Continue to message</Button>
-        </div>
+        <StillNeeded items={todoWho} />
+        <Button type="button" className="justify-self-end" disabled={todoWho.length > 0} onClick={() => setOpenStep(2)}>Continue to message</Button>
       </Step>
 
       <Step
@@ -809,7 +826,8 @@ function NewBroadcastPage() {
         sub="Pick a message template and fill in the blanks."
         open={openStep === 2}
         done={!todoMessage.length}
-        summary={template?.name ?? ""}
+        summary={todoMessage.length ? `Still needed: ${todoMessage.join(", ")}.` : (template?.name ?? "")}
+        alwaysEditable={openStep === 3 || !!template}
         onEdit={() => setOpenStep(2)}
       >
         {loadError ? <p className="m-0 text-sm text-destructive">{loadError}</p> : null}
@@ -951,7 +969,7 @@ function NewBroadcastPage() {
                 label={button.label || `Button ${button.index + 1}`}
                 hint={
                   button.type === "URL"
-                    ? `Appended to ${button.url?.replace(/\{\{.*\}\}$/, "")}`
+                    ? `Goes at the end of ${button.url?.replace(/\{\{.*\}\}$/, "")}`
                     : "The coupon code the button copies."
                 }
                 value={buttons[String(button.index)] ?? ""}
@@ -963,6 +981,27 @@ function NewBroadcastPage() {
             ))}
           </div>
         ) : null}
+
+        <StillNeeded items={todoMessage} />
+        <Button type="button" className="justify-self-end" disabled={todoMessage.length > 0} onClick={() => setOpenStep(3)}>Continue to review</Button>
+      </Step>
+
+      <Step
+        n={3}
+        title="Review and send"
+        sub="Check the details. Nothing is sent until you confirm."
+        open={openStep === 3}
+        done={false}
+        onEdit={() => setOpenStep(3)}
+      >
+        <CampaignSummary
+          rows={[
+            ["Who", recipients, recipientsNote],
+            ["Message", template?.name ?? "No template chosen"],
+            ["When", sendTime ?? (sendLater ? "Pick a day and time below" : "As soon as you confirm"), overAllowance && onLimit === "wait" ? "Waits until your daily limit has room for everyone" : undefined],
+            ["From", from || "Your connected WhatsApp number"],
+          ]}
+        />
 
         {marketing ? (
           <label className="flex items-start gap-2 text-sm">
@@ -990,12 +1029,10 @@ function NewBroadcastPage() {
             <Switch on={retryHeldBack} label="Try again tomorrow for delayed messages" onChange={setRetryHeldBack} />
           </div>
         ) : null}
-      </Step>
 
-      {openStep === 2 ? (
         <div className="flex flex-col gap-3">
           {template ? (
-            <div className={card}>
+            <div>
               <Extra title="Send a test first" hint="See it on one phone before everyone gets it." filled={!!testContact}>
                 {testContact ? (
                   <ChosenRow
@@ -1020,13 +1057,13 @@ function NewBroadcastPage() {
                     </div>
                   </>
                 )}
-                {todoMessage.length && !uploadingMedia ? <p className={`m-0 ${hintCls}`}>Finish the message first.</p> : null}
+                <p className={`m-0 ${hintCls}`}>{todoMessage.length ? "Finish the message first." : "This sends one real WhatsApp message, and Meta may charge for it."}</p>
                 <Button
                   type="button"
                   variant="outline"
                   className="self-start"
                   onClick={onTest}
-                  disabled={testing || uploadingMedia}
+                  disabled={testing || todoMessage.length > 0 || !(testContact || testSearch.trim())}
                 >
                   {testing ? "Sending test…" : "Send test"}
                 </Button>
@@ -1034,7 +1071,7 @@ function NewBroadcastPage() {
             </div>
           ) : null}
           {sendLater ? (
-            <div className={`${card} grid gap-2 p-4`}>
+            <div className="grid gap-2 rounded-xl border border-[var(--op-line)] p-3.5">
               <Label>Send on</Label>
               <div className="flex flex-wrap gap-2">
                 <Dropdown
@@ -1054,10 +1091,8 @@ function NewBroadcastPage() {
               </p>
             </div>
           ) : null}
+          <StillNeeded items={[...todoWho, ...todoMessage, ...todoSend]} />
           <div className="flex flex-wrap items-center justify-end gap-3">
-            {blocked ? (
-              <p className="m-0 min-w-52 flex-1 text-sm font-medium text-primary">To send: {[...todoWho, ...todoMessage, ...todoSend].join(", ")}.</p>
-            ) : null}
             <Link to="/dashboard/broadcasts" className="px-1 text-[13px] font-semibold text-[var(--op-muted)] no-underline hover:text-[var(--op-ink)]">Cancel</Link>
             <Button type="button" variant="outline" className="h-12 px-5 text-sm" onClick={() => (sendLater ? setSendLater(false) : startScheduling())}>
               {sendLater ? "Send now instead" : "Schedule for later"}
@@ -1067,12 +1102,12 @@ function NewBroadcastPage() {
             </Button>
           </div>
         </div>
-      ) : null}
+      </Step>
 
       </div>
 
       {/* The preview stays in view while the form scrolls; on phones it sits above the form. */}
-      <aside className="order-first lg:sticky lg:top-4 lg:order-none">
+      <aside className={`order-first lg:sticky lg:top-4 lg:order-none ${template && openStep > 1 ? "" : "hidden lg:block"}`}>
         {preview.handle}
         <div className={`${card} p-5`}>
           <p className="m-0 mb-3 text-sm font-medium">Preview</p>

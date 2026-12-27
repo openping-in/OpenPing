@@ -6,7 +6,7 @@ import tempfile
 import hashlib
 import logging
 from contextlib import suppress
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from time import monotonic
 from uuid import UUID, uuid4
@@ -67,7 +67,7 @@ def capabilities(c):
     can = channels.rules(c.channel)
     connected = c.account.status == "active" and (c.channel != WHATSAPP or bool(c.phone))
     return {"can_reply": connected and bool(c.last_inbound_at and c.last_inbound_at > utcnow() - can.reply_window),
-            "replies_enabled": settings.inbox_replies_enabled and connected,
+            "replies_enabled": connected,
             "templates_enabled": can.templates,
             "media_enabled": channels.files_off(c.channel) is None,
             "sends": sorted(can.sends), "captions": can.captions, "images_per_message": can.images_per_message, "quick_replies": can.quick_replies,

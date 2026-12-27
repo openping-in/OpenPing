@@ -17,6 +17,7 @@ dependencies = [
     "openping-instagram @ https://github.com/openping-in/OpenPing-Instagram-SDK/archive/cc0beb57c5441de0bce41b97d6a9ac3d469efbaf.tar.gz#subdirectory=python",
     "openping-whatsapp>=0.2.1",
     "openpyxl>=3.1.5",
+    "phonenumbers>=9.0.46",
     "pillow>=11.3",
     "pillow-heif>=1.0",
     "py-cord>=2.8.1",

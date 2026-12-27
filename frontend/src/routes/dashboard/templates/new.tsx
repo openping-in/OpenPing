@@ -90,7 +90,7 @@ function NewTemplatePage() {
       const name = cleanTemplateName(useTemplateBuilder.getState().name);
       toast.success(data.submitted_to_meta ? `Sent ${name} to Meta. It's now in review.` : `Saved ${name} as a draft. Connect WhatsApp to send it to Meta.`);
       reset();
-      navigate({ to: "/dashboard/templates" });
+      navigate({ to: "/dashboard/templates", ignoreBlocker: true });
     } catch {
       setError("Could not reach the server");
     } finally {

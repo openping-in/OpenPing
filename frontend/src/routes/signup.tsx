@@ -3,6 +3,7 @@ import { EyeIcon, EyeOffIcon } from "lucide-react";
 import { useState } from "react";
 
 import { API } from "@/lib/api";
+import { formatError } from "@/lib/api-error";
 import { redirectIfSignedIn } from "@/lib/auth";
 import { COUNTRIES, type Country } from "@/lib/countries";
 import { CountryPicker } from "@/components/country-picker";
@@ -95,7 +96,7 @@ function SignupPage() {
       });
       if (!signupRes.ok) {
         const data = await signupRes.json().catch(() => ({}));
-        setError(data.detail ?? "Could not create your account. Try again.");
+        setError(formatError(data.detail, "Could not create your account. Try again."));
         return;
       }
 
@@ -244,6 +245,8 @@ function PasswordField({
         <input
           id={id}
           required
+          minLength={8}
+          aria-describedby={`${id}-help`}
           type={show ? "text" : "password"}
           autoComplete="new-password"
           value={value}
@@ -259,6 +262,7 @@ function PasswordField({
           {show ? <EyeOffIcon className="size-4" /> : <EyeIcon className="size-4" />}
         </button>
       </div>
+      <span id={`${id}-help`} className="text-xs font-normal text-[var(--op-muted)]">At least 8 characters.</span>
     </div>
   );
 }

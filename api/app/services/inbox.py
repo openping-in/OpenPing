@@ -65,13 +65,14 @@ def _actor(account):
     return settings.inbox_contact_actor_id if account.channel == WHATSAPP and uses_environment() else account.connected_by
 
 
-async def contact_for(session, account, phone, profile_name):
+async def contact_for(session, account, phone, profile_name, create=True):
+    """The number's contact, made if missing unless create=False."""
     contact = await ContactService(ContactRepository(session)).get_or_create_by_phone(
-        account.org_id, phone, profile_name or phone, _actor(account))
+        account.org_id, phone, profile_name or phone, _actor(account) if create else None)
     return contact.id if contact else None
 
 
-async def conversation_for(session, account, address, profile_name=""):
+async def conversation_for(session, account, address, profile_name="", *, create_contact=True):
     """This account's chat with a customer's address on its channel, made on their first message."""
     if not address or len(address) > 256:
         raise ValueError("Missing or invalid sender identity")
@@ -92,7 +93,7 @@ async def conversation_for(session, account, address, profile_name=""):
             repo.add(old.contact_channel)
             return old
     if theirs.phone and theirs.contact_id is None:
-        theirs.contact_id = await contact_for(session, account, theirs.phone, profile_name)
+        theirs.contact_id = await contact_for(session, account, theirs.phone, profile_name, create_contact)
     repo.add(theirs)
     await repo.flush()
     conversation = await repo.between(account.id, theirs.id)
@@ -101,6 +102,9 @@ async def conversation_for(session, account, address, profile_name=""):
         conversation.account, conversation.contact_channel = account, theirs
         repo.add(conversation)
         await repo.flush()
+    elif not conversation.profile_name and profile_name:
+        conversation.profile_name = storable(profile_name)[:256]
+        repo.add(conversation)
     return conversation
 
 
@@ -275,10 +279,11 @@ def sent_snapshot(kind: str, content, stored_template: dict | None = None) -> di
     return snapshot
 
 
-async def queue_sent(session, number, phone, mid, kind, content):
-    """Put a message sent outside the inbox (an automation step) in the contact's thread before it
-    goes to Meta. Returns the callback data to send with it, so even its first status finds it; None
-    if the thread can't show it. Calling it again for the same mid reuses the message."""
+async def queue_sent(session, number, phone, mid, kind, content, *, name="", create_contact=True):
+    """Put a message sent outside the inbox (an automation step, a template test) in the contact's
+    thread before it goes to Meta. Returns the callback data to send with it, so even its first status
+    finds it; None if the thread can't show it. Calling it again for the same mid reuses the message.
+    With create_contact=False an unknown number gets a thread but isn't saved as a contact."""
     waba, active, _ = await active_scope(session, phone_number_id=number)
     phone = phone.lstrip("+")
     if number != active or not re.fullmatch(r"[0-9]{7,15}", phone):
@@ -295,7 +300,7 @@ async def queue_sent(session, number, phone, mid, kind, content):
         if sent_media(kind, content)[0] and snapshot.get("parts"):
             snapshot["parts"]["header"] = ""  # the picture shows instead of "[image]"
         account = await ChannelRepository(session).whatsapp(waba, number)
-        conversation = await conversation_for(session, account, phone)
+        conversation = await conversation_for(session, account, phone, name, create_contact=create_contact)
         message = Message(id=mid, conversation_id=conversation.id, account_id=account.id, direction="OUT",
                           status="QUEUED", status_event={"status": "QUEUED"})
         message.content = storable(snapshot)

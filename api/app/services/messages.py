@@ -24,12 +24,15 @@ class MessageService:
         return await whatsapp.send_message(payload, phone_number_id=phone_number_id, client=client,
                                            access_token=access_token)
 
-    async def send_template_now(self, phone_number_id: str, **kwargs) -> dict:
+    async def send_template_now(self, phone_number_id: str, *, prepare=None, **kwargs) -> dict:
         """One template, right now: takes the number's sender turn (SenderBusy if it's held) and
-        waits for its pace."""
+        waits for its pace. `prepare` is awaited once the turn is held, so never for a busy
+        sender; it returns the callback data to send with."""
         async with sender_turn(phone_number_id) as held:
             if not held:
                 raise SenderBusy(phone_number_id)
+            if prepare is not None:
+                kwargs["callback_data"] = await prepare()
             speed = await pace(phone_number_id)
             await speed.limiter.acquire()
             return await self.send_template(**kwargs)

@@ -53,7 +53,6 @@ async def run():
     settings.meta_use_mm_lite = False
     from app.core import whatsapp_connection as connections
     connections._configured.meta_credentials_source = "database"  # seeded connection row, never the developer .env
-    settings.inbox_replies_enabled = True
     settings.inbox_media_enabled = True
     settings.broadcast_rate_limit = 100
     ingress.QUEUE = f"openping.tests.inbox.{uuid4().hex}"

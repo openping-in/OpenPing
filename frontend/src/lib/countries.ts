@@ -10,3 +10,5 @@ export const COUNTRIES = DIAL.split(" ")
   .sort((a, b) => a.name.localeCompare(b.name));
 
 export type Country = (typeof COUNTRIES)[number];
+
+export const INDIA = COUNTRIES.find((c) => c.iso === "IN")!;

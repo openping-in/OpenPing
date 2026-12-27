@@ -2,7 +2,8 @@ import { TYPE_RULES, cleanTemplateName, variableTokens, type useTemplateBuilder 
 
 type State = ReturnType<typeof useTemplateBuilder.getState>;
 
-export type Check = { ok: boolean; label: string; why: string };
+/** `area` is the part of the form that shows the problem beside itself. */
+export type Check = { ok: boolean; label: string; why: string; area?: "body" | "buttons" };
 
 const MEDIA = ["IMAGE", "VIDEO", "DOCUMENT"];
 const TOKEN = String.raw`\{\{\s*[A-Za-z0-9_]+\s*\}\}`;
@@ -57,6 +58,7 @@ export function templateChecks(s: State, nameTaken: boolean): Check[] {
       ok: !(body && (STARTS_WITH_VARIABLE.test(body) || ENDS_WITH_VARIABLE.test(body))),
       label: "Doesn't start or end with a variable",
       why: "Your message can't start or end with a personal detail. Add words before or after it.",
+      area: "body",
     },
   );
   if (s.parameterFormat === "POSITIONAL") {
@@ -64,6 +66,7 @@ export function templateChecks(s: State, nameTaken: boolean): Check[] {
       ok: numbers.every((n, i) => n === i + 1),
       label: "Variables are numbered in order",
       why: "Use {{1}}, {{2}}, {{3}} without skipping.",
+      area: "body",
     });
   }
 
@@ -91,7 +94,7 @@ export function templateChecks(s: State, nameTaken: boolean): Check[] {
       if (b.type === "FLOW") return !!b.flow_id?.trim();
       return true;
     });
-    checks.push({ ok: filled, label: "Buttons are filled in", why: "Every button needs text (25 characters max), and a link, number or code where it asks." });
+    checks.push({ ok: filled, area: "buttons", label: "Buttons are filled in", why: "Every button needs text (25 characters max), and a link, number or code where it asks." });
   }
 
   if (rules.headers.includes(s.headerFormat) && MEDIA.includes(s.headerFormat)) {

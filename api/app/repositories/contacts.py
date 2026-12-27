@@ -5,8 +5,10 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.models.channels import WHATSAPP, ContactChannel
 from app.models.contacts import Contact, OptOut, blocks, phone_digits
 from app.core.db import lock
+from app.models.inbox import Conversation
 from app.models.templates import utcnow
 from app.core.whatsapp_connection import active_waba_id
 from app.plugins import hooks
@@ -51,6 +53,20 @@ class ContactRepository:
     async def merged_ids(self, contact_id: str) -> list[str]:
         """The contact's ID and those of the duplicates merged into it, which older records name."""
         return [contact_id, *(await self.session.exec(select(Contact.id).where(Contact.merged_into == contact_id))).all()]
+
+    async def link_conversations(self, contact: Contact) -> None:
+        """Give this number's inbox threads that have no contact yet (a template test sent to an
+        unsaved number) this one, and its name if they show none."""
+        linked = (await self.session.execute(
+            update(ContactChannel)
+            .where(ContactChannel.org_id == contact.org_id, ContactChannel.channel == WHATSAPP,
+                   ContactChannel.address == contact.phone_digits, ContactChannel.contact_id.is_(None))
+            .values(contact_id=contact.id).returning(ContactChannel.id)
+        )).scalars().all()
+        if linked and contact.name:
+            await self.session.execute(
+                update(Conversation).where(Conversation.contact_channel_id.in_(linked), Conversation.profile_name == "")
+                .values(profile_name=contact.name[:256]))
 
     async def has_opt_out(self, waba_id: str | None, phone: str, *, marketing: bool = False) -> bool:
         """A suppression (blocks every send), or with marketing=True Meta's marketing stop."""

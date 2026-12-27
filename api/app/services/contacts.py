@@ -134,6 +134,7 @@ class ContactService:
     async def create(self, fields: dict, created_by: str) -> tuple[Contact, bool]:
         org_id = hooks.current_org()
         created = await self.repo.insert_new([fields], created_by, org_id)
+        await self.repo.link_conversations(await self.repo.get_by_phone_digits(org_id, phone_digits(fields["phone"])))
         await self.repo.commit()
         contact = await self.repo.get_by_phone_digits(org_id, phone_digits(fields["phone"]))
         return contact, bool(created)

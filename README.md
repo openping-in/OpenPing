@@ -177,7 +177,6 @@ The full development template is [api/.env.example](api/.env.example).
 | `DEFAULT_COUNTRY_CODE` | Prefix for imported local numbers; defaults to `91` |
 | `BROADCAST_RATE_LIMIT` | Lower the sending rate; `0` follows the provider limit |
 | `BROADCAST_CONCURRENCY` | Cap in-flight sends; `0` selects automatically |
-| `INBOX_REPLIES_ENABLED` | Enable outbound inbox replies; defaults to `false` |
 | `INBOX_MEDIA_ENABLED` | Enable inbox media; defaults to `false` |
 | `INSTAGRAM_ENABLED` | Connect Instagram accounts in Settings and answer their DMs in the inbox; defaults to `false`. See [Channels](docs/channels.md#instagram) |
 | `DISCORD_TOKEN` | Turn on the Discord bot; empty keeps it off |

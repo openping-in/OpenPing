@@ -38,7 +38,7 @@ can be null on contacts and conversations, and contacts have `org_id` in place o
 
 ## Instagram
 
-Off by default. Set `INSTAGRAM_ENABLED=true`, and `INBOX_REPLIES_ENABLED=true` to answer.
+Off by default. Set `INSTAGRAM_ENABLED=true`.
 
 1. Use an Instagram Business or Creator account. In the Instagram app, allow access to messages for connected
    tools (Settings → Messages and story replies → Message controls).
