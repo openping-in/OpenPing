@@ -19,6 +19,8 @@ for name in ("hub.verify_token", "hub%2Everify_token", "hub_verify_token", "acce
     message = item.getMessage()
     assert "private-value" not in message
     assert "REDACTED" in message and "hub.challenge=123" in message
+item = record("/public/inbox-media/an-asset/123/private-value/a.pdf?x=private-value")
+assert redact.filter(item) and item.args[2] == "/public/inbox-media/an-asset/REDACTED"
 item = record("/send?token=private-value&to=919800011111&body.1=Priya")
 assert redact.filter(item) and item.args[2] == "/send?REDACTED"
 item = record("/health")

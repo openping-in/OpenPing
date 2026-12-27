@@ -160,7 +160,85 @@ def checksum_matches(expected, actual):
     return expected in {actual.hex(), base64.b64encode(actual).decode()}
 
 
+# What Instagram delivers, with its own size limits.
+INSTAGRAM_LIMITS = {"image": 8 * 1024**2, "audio": 25 * 1024**2, "video": 25 * 1024**2, "document": 25 * 1024**2}
+_INSTAGRAM_TYPES = (  # by the file's first bytes: the link's own claim isn't trusted
+    ("image/jpeg", lambda h: h.startswith(b"\xff\xd8\xff")), ("image/png", lambda h: h.startswith(b"\x89PNG\r\n\x1a\n")),
+    ("image/webp", lambda h: h.startswith(b"RIFF") and h[8:12] == b"WEBP"), ("image/gif", lambda h: h[:6] in (b"GIF87a", b"GIF89a")),
+    ("application/pdf", lambda h: h.startswith(b"%PDF-")), ("video/mp4", lambda h: h[4:8] == b"ftyp"),
+    ("audio/ogg", lambda h: h.startswith(b"OggS")), ("audio/wav", lambda h: h.startswith(b"RIFF") and h[8:12] == b"WAVE"),
+    ("audio/mpeg", lambda h: h.startswith(b"ID3") or h[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2")),
+    ("audio/aac", lambda h: h[:2] in (b"\xff\xf1", b"\xff\xf9")))
+
+
+# The most the upload route reads, whichever channel the file is for.
+UPLOAD_LIMITS = {kind: max(limit, INSTAGRAM_LIMITS.get(kind, 0)) for kind, limit in LIMITS.items()}
+
+_INSTAGRAM_SENDS = {
+    "image": ({"image/jpeg", "image/png", "image/gif"}, "Instagram takes JPEG, PNG or GIF images"),
+    "audio": ({"audio/aac", "audio/mp4", "audio/wav"}, "Instagram takes AAC, M4A or WAV audio"),
+    "video": ({"video/mp4", "video/quicktime", "video/webm", "video/ogg", "video/x-msvideo"}, "Instagram takes MP4, MOV, WebM, OGG or AVI videos"),
+    "document": ({"application/pdf"}, "Instagram takes PDF files only"),
+}
+
+
+def instagram_outgoing_type(head: bytes, kind: str) -> str:
+    """The file's type from its first bytes, if Instagram can send it as this kind."""
+    if head[4:8] == b"ftyp":
+        mime = "audio/mp4" if kind == "audio" else "video/quicktime" if head[8:12] == b"qt  " else "video/mp4"
+    elif head.startswith(b"OggS"):
+        mime = f"{kind}/ogg"
+    elif head.startswith(b"\x1aE\xdf\xa3"):
+        mime = "video/webm"
+    elif head.startswith(b"RIFF") and head[8:12] == b"AVI ":
+        mime = "video/x-msvideo"
+    else:
+        mime = next((mime for mime, matches in _INSTAGRAM_TYPES if matches(head)), None)
+    allowed, message = _INSTAGRAM_SENDS[kind]
+    if mime not in allowed:
+        raise ValueError(message)
+    return mime
+
+
+def instagram_type(head: bytes, kind: str) -> str:
+    mime = next((mime for mime, matches in _INSTAGRAM_TYPES if matches(head)), None)
+    if kind == "audio" and mime == "video/mp4":
+        mime = "audio/mp4"  # the same container
+    family = {"document": "application"}.get(kind, kind)
+    if mime is None or mime.split("/")[0] != family:
+        raise ValueError("Unsupported inbound attachment type")
+    return mime
+
+
+async def retrieve_link(asset, *, client=None):
+    """Save a file Instagram gave a link to. The SDK fetches only from Meta's own hosts."""
+    from instagram_sdk import InstagramError, iter_media
+
+    objects = LocalObjects()
+    fd, temporary = tempfile.mkstemp(dir=objects.root)
+    digest, size = hashlib.sha256(), 0
+    try:
+        with os.fdopen(fd, "wb") as output:
+            async for chunk in iter_media(asset.provider_url, max_bytes=INSTAGRAM_LIMITS[asset.kind], client=client):
+                size += len(chunk)
+                digest.update(chunk)
+                output.write(chunk)
+            output.flush()
+            os.fsync(output.fileno())
+        mime = instagram_type(header(temporary), asset.kind)
+        objects.commit(temporary, asset.object_key)
+    except InstagramError as error:
+        if error.retryable:
+            raise
+        raise ValueError(error.message) from error  # trying again won't help
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+    return {"mime": mime, "size": size, "checksum": digest.hexdigest(), "state": "READY"}
+
+
 async def retrieve(asset):
+    if asset.provider_url:
+        return await retrieve_link(asset)
     from app.core.db import engine
     async with AsyncSession(engine) as session:
         waba, number, connection = await active_scope(session, phone_number_id=asset.phone_number_id)

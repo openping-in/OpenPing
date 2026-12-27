@@ -28,10 +28,10 @@ CATALOG = (
           ("POST /broadcasts", "POST /broadcasts/test", "POST /broadcasts/media", "POST /broadcasts/preview",
            "POST /broadcasts/{id}/retry", "POST /broadcasts/{id}/pause", "POST /broadcasts/{id}/cancel")),
     Scope("inbox:read", "Read chats", "Read conversations and their attachments",
-          ("GET /inbox/conversations", "GET /inbox/conversations/{id}/messages", "GET /inbox/media/{id}")),
+          ("GET /inbox/accounts", "GET /inbox/conversations", "GET /inbox/conversations/{id}/messages", "GET /inbox/media/{id}")),
     Scope("inbox:write", "Send messages", "Start chats, reply and send attachments",
           ("POST /inbox/conversations", "POST /inbox/conversations/{id}/messages", "POST /inbox/conversations/{id}/read",
-           "POST /inbox/media", "POST /inbox/media/{id}/retry")),
+           "POST /inbox/media", "POST /inbox/media/{id}/retry", "GET /inbox/conversations/{id}/posts")),
     Scope("send", "Send by API", "Send a template to a phone number and check if it arrived. The only access that works inside a link",
           ("POST /send", "GET /send", "GET /send/{id}")),
 )

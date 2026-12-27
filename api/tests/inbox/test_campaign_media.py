@@ -19,6 +19,14 @@ ROWS = [(B1, "u1", "Uploaded", "123456", "flyer.jpg", "IMAGE", None),
         (B4, "u1", "Handle only", None, None, "IMAGE", "4::aGVsbG8=")]
 
 
+class Contacts:
+    def __init__(self, _session):
+        pass
+
+    async def merged_ids(self, contact_id):
+        return [contact_id]
+
+
 class Repo:
     assets, commits = {}, 0
 
@@ -44,14 +52,14 @@ async def answer(_sql, **_kwargs):
 
 
 async def main():
-    inbox.InboxRepository, clickhouse.execute = Repo, answer
-    c = SimpleNamespace(contact_id="ct", waba_id="w", phone_number_id="n")
+    inbox.InboxRepository, inbox.ContactRepository, clickhouse.execute = Repo, Contacts, answer
+    c = SimpleNamespace(contact_id="00000000-0000-0000-0000-0000000000c7", account_id="a", waba_id="w", phone_number_id="n")
     by = {m["broadcast_id"]: m for m in await inbox.broadcast_messages(None, c, "u1")}
 
     uploaded = by[B1]["media"]
     assert uploaded["kind"] == "image" and uploaded["state"] == "PENDING" and uploaded["filename"] == "flyer.jpg"
     (asset,) = Repo.assets.values()
-    assert (asset.id, asset.provider_id, asset.waba_id, asset.phone_number_id) == (uploaded["id"], "123456", "w", "n")
+    assert (asset.id, asset.provider_id, asset.account_id, asset.waba_id, asset.phone_number_id) == (uploaded["id"], "123456", "a", "w", "n")
     assert by[B1]["text"] == "Hello there", "the picture replaces the [image] line"
     assert by[B2]["media"] == {"kind": "image", "url": "https://scontent.whatsapp.net/v/x.jpg", "filename": "image", "state": "READY"}
     assert by[B2]["text"] == "Hello there"

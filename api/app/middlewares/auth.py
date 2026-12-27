@@ -14,6 +14,7 @@ from app.core.settings import settings
 from app.repositories.api_tokens import ApiTokenRepository
 from app.repositories.sessions import SessionRepository
 from app.repositories.users import UserRepository
+from app.utils import public_files
 from app.utils.origins import allowed_origin
 
 PUBLIC_PATHS = {
@@ -26,7 +27,10 @@ PUBLIC_PATHS = {
     # Meta calls this one; it authenticates by X-Hub-Signature-256 instead
     # of the session cookie. See app/controllers/webhooks.py.
     "/webhooks/whatsapp",
+    "/webhooks/instagram",
 }
+# Meta downloads files sent on Instagram from here; each link carries its own signature.
+PUBLIC_PREFIXES = (public_files.PREFIX,)
 
 
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
@@ -39,7 +43,7 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
     async def dispatch(
         self, request: Request, call_next: RequestResponseEndpoint
     ) -> Response:
-        if request.url.path in PUBLIC_PATHS:
+        if request.url.path in PUBLIC_PATHS or request.url.path.startswith(PUBLIC_PREFIXES):
             return await call_next(request)
 
         authorization = request.headers.get("authorization", "")

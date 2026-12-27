@@ -9,7 +9,7 @@ from app.controllers import inbox as inbox_controller
 from app.core.audience import _redis
 from app.core.settings import settings
 from app.models.contacts import phone_digits
-from app.repositories import inbox_storage as storage
+from app.plugins import hooks
 from app.repositories.contacts import ContactRepository
 from app.repositories.inbox import InboxRepository
 from app.repositories.templates import TemplateRepository
@@ -18,6 +18,7 @@ from app.services import inbox
 from app.services.contacts import ContactService
 from app.services.templates import TemplateService
 from app.utils.contact_parser import normalize_phone
+from app.utils import inbox_status
 from app.utils.message_payload import (
     missing_variables,
     required_variables,
@@ -105,7 +106,7 @@ async def send(session, request: Request, actor: str, body: SendRequest, *, once
             raise HTTPException(409, "This message is already being sent")
 
     try:
-        contact = await ContactService(ContactRepository(session)).get_or_create_by_phone(waba, body.to, body.to, actor)
+        contact = await ContactService(ContactRepository(session)).get_or_create_by_phone(hooks.current_org(), body.to, body.to, actor)
         chat = await inbox.start_conversation(session, contact.id)
         sent = await inbox_controller.send(session, request, chat.id, {
             "type": "template", "template_id": body.template_id, "variables": body.variables})
@@ -120,13 +121,12 @@ async def send(session, request: Request, actor: str, body: SendRequest, *, once
 
 
 async def status(session, message_id: str) -> dict:
-    key = await InboxRepository(session).get_key(message_id)
-    if key is None or key.direction != "OUT":
+    message = await InboxRepository(session).get_message(message_id)
+    if message is None or message.direction != "OUT":
         raise HTTPException(404, "Message not found")
     try:
-        chat = await inbox.scoped_conversation(session, key.conversation_id)
+        chat = await inbox.scoped_conversation(session, message.conversation_id)
     except HTTPException:
         raise HTTPException(404, "Message not found") from None
-    event = (await storage.events(chat, [key.id]))[0].get(key.id)
-    state = storage.status(event)
-    return {"message_id": key.id, "state": state, "error": storage.reason(event) if state == "FAILED" else None}
+    return {"message_id": message.id, "state": message.status,
+            "error": inbox_status.reason(message.status_event, chat.channel) if message.status == "FAILED" else None}

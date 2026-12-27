@@ -57,7 +57,7 @@ async def create_upload(request: Request, file_name: str, mapping: str | None, s
 
     # Each batch carries how to read its rows, so the upload row needn't.
     job = {**extra, "upload_id": upload.id, "headers": headers, "mapping": column_mapping,
-           "waba": await service.active_waba_id()}
+           "waba": await service.active_waba_id(), "org": hooks.current_org()}
     total, number, batch = 0, 0, []
     try:
         async for row in rows:

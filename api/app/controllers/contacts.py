@@ -26,7 +26,7 @@ async def set_opt_out(service: ContactService, contact_id: str, opted_out: bool)
     if not await service.set_opt_out(contact, opted_out):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="This contact has no usable phone number",
+            detail="This contact has no phone number, or no WhatsApp number is connected yet",
         )
     return {"message": "Opted out" if opted_out else "Opted back in", "opted_out": opted_out}
 

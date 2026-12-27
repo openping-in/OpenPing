@@ -2,15 +2,16 @@ import re
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import Column, Computed, DateTime, String, UniqueConstraint, or_
+from sqlalchemy import Column, Computed, DateTime, Index, String, UniqueConstraint, or_, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel
 
-from app.models.ids import id_field, ref
+from app.models.ids import UUID_TYPE, id_field, ref
 from app.models.templates import utcnow
+from app.plugins import DEFAULT_ORG
 
-# Generated digits match phone_digits(); uq_contacts_waba_phone_digits enforces one contact per
-# number in each WABA.
+# Generated digits match phone_digits(); uq_contacts_org_phone_digits enforces one contact per
+# number in each organization.
 PHONE_DIGITS_SQL = (
     "regexp_replace(coalesce(phone->>'country_code', ''), '\\D', '', 'g')"
     " || regexp_replace(coalesce(phone->>'number', ''), '\\D', '', 'g')"
@@ -19,20 +20,25 @@ PHONE_DIGITS_SQL = (
 
 class Contact(SQLModel, table=True):
     __tablename__ = "contacts"
+    # A contact with no digits isn't a number to dedupe, and a merged one gave its number up.
+    __table_args__ = (Index("uq_contacts_org_phone_digits", "org_id", "phone_digits", unique=True,
+                            postgresql_where=text("phone_digits <> '' AND merged_into IS NULL")),)
 
     id: str = id_field()
     name: str = Field(index=True)
     # {country_code, number} as stored: rows load it as a dict; contacts/schemas.py validates input.
-    phone: dict = Field(sa_column=Column(JSONB, nullable=False))
+    # None for someone only known from a channel without phone numbers, like Instagram.
+    phone: Optional[dict] = Field(default=None, sa_column=Column(JSONB(none_as_null=True)))
     phone_digits: Optional[str] = Field(
         default=None, sa_column=Column(String, Computed(PHONE_DIGITS_SQL, persisted=True))
     )
-    # The WABA the contact belongs to; NULL while none is connected
-    # (services/contacts.py follow_connection).
-    waba_id: Optional[str] = Field(default=None, index=True)
+    org_id: str = Field(default=DEFAULT_ORG, sa_type=UUID_TYPE, sa_column_kwargs={"server_default": DEFAULT_ORG})
+    # The contact this duplicate became part of. Kept, not deleted: reports, audiences and delivery
+    # updates still name it. Lists leave it out.
+    merged_into: Optional[str] = ref("contacts", default=None, index=True, ondelete="CASCADE")
     instagram_username: Optional[str] = None
     facebook_user_id: Optional[str] = None
-    created_by: str = ref("users", description="The user who added this number first. Contacts are shared within the WABA.")
+    created_by: str = ref("users", description="The user who added this number first. Contacts are shared within the organization.")
 
 
 def phone_digits(phone: dict | None) -> str:

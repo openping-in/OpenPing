@@ -20,8 +20,10 @@ from app.core.settings import settings
 from app.workers import inbox_realtime as realtime
 from app.routers import inbox as route
 from app.controllers import inbox as controller
+from app.models.ids import new_id
 from app.models.inbox import Conversation
-from app.services.inbox import changed
+from app.repositories.channels import ChannelRepository
+from app.services.inbox import changed, conversation_for
 from app.middlewares.auth import AuthenticationMiddleware
 from app.models.templates import utcnow
 from app.models.users import User
@@ -71,11 +73,15 @@ async def run():
         await session.flush()
         actor = user.id
         session.add(WhatsAppConnection(waba_id="ws-waba", phone_number_id="ws-number", access_token="unused", app_secret="unused", webhook_verify_token="unused", connected_by=actor))
-        c = Conversation(waba_id="ws-waba", phone_number_id="ws-number", profile_name="Customer")
-        other = Conversation(waba_id="other-waba", phone_number_id="other-number", profile_name="Other scope")
-        session.add(c)
-        session.add(other)
+        await session.flush()
+        accounts = ChannelRepository(session)
+        mine = await accounts.whatsapp("ws-waba", "ws-number", connected_by=actor)
+        c = await conversation_for(session, mine, "919876543210", "Customer")
+        # Another organization's: nobody here may see it.
+        theirs = await accounts.ensure("whatsapp", "other-number", new_id())
+        other = await conversation_for(session, theirs, "919876543210", "Other scope")
         await session.commit()
+        account_id = mine.id
         cid, other_id = c.id, other.id
 
     app = FastAPI()
@@ -85,7 +91,7 @@ async def run():
     second = realtime.InboxNotifications()
     second_listener = asyncio.create_task(second.run())
     await wait_until(lambda: realtime.notifications.available and second.available)
-    second_queue = second.subscribe(("ws-waba", "ws-number"))
+    second_queue = second.subscribe(realtime.account_channel(account_id))
     server = uvicorn.Server(uvicorn.Config(app, log_level="error", lifespan="off", ws="websockets-sansio"))
     bound = socket.socket()
     bound.bind(("127.0.0.1", 0))
@@ -136,24 +142,25 @@ async def run():
         async with connect(url, origin="https://app.test", additional_headers=headers) as ws:
             assert await event(ws) == {"type": "ready"}
             async with AsyncSession(engine) as session:
-                await session.exec(update(WhatsAppConnection).values(phone_number_id="changed-number"))
+                added = (await ChannelRepository(session).whatsapp("ws-waba", "second-number")).id
                 await session.commit()
             try:
                 await event(ws)
-                raise AssertionError("Changed sender scope retained live access")
+                raise AssertionError("A socket never learned of a new account")
             except ConnectionClosed as error:
-                assert error.code == 4401
+                assert error.code == 1013  # reconnect, now following it too
             async with AsyncSession(engine) as session:
-                await session.exec(update(WhatsAppConnection).values(phone_number_id="ws-number"))
+                await session.exec(text("DELETE FROM whatsapp_accounts WHERE account_id = :id"), params={"id": added})
+                await session.exec(text("DELETE FROM channel_accounts WHERE id = :id"), params={"id": added})
                 await session.commit()
-            check("established sockets close when the active sender changes")
+            check("established sockets reconnect when the accounts they may see change")
 
         async with connect(url, origin="https://app.test", additional_headers=headers) as ws, \
                    connect(url, origin="https://app.test", additional_headers=headers) as teammate:
             check("authenticated sockets receive ready", await event(ws) == {"type": "ready"} and await event(teammate) == {"type": "ready"})
             async with AsyncSession(engine) as session:
                 conversation = await session.get(Conversation, cid)
-                await changed(session, conversation, "message")
+                await changed(session, conversation)
                 await quiet(ws)
                 await quiet(teammate)
                 await session.commit()
@@ -162,21 +169,21 @@ async def run():
             check("independent process listener receives database notification", await asyncio.wait_for(second_queue.get(), 2) == {"type": "inbox.changed"})
 
             async with AsyncSession(engine) as session:
-                await changed(session, await session.get(Conversation, cid), "rolled-back")
+                await changed(session, await session.get(Conversation, cid))
                 await session.rollback()
             await quiet(ws)
             await quiet(teammate)
             check("rolled-back changes are not published")
             async with AsyncSession(engine) as session:
-                await changed(session, await session.get(Conversation, other_id), "message")
+                await changed(session, await session.get(Conversation, other_id))
                 await session.commit()
             await quiet(ws)
             await quiet(teammate)
-            check("other WABA/number notifications never reach this socket")
+            check("another organization's notifications never reach this socket")
 
             for kind in ("status", "media", "reaction", "read"):
                 async with AsyncSession(engine) as session:
-                    await changed(session, await session.get(Conversation, cid), kind)
+                    await changed(session, await session.get(Conversation, cid))
                     await session.commit()
                 assert await event(ws) == {"type": "inbox.changed"}
                 assert await event(teammate) == {"type": "inbox.changed"}
@@ -199,6 +206,10 @@ async def run():
 
             async with AsyncSession(engine) as session:
                 await session.exec(update(WhatsAppConnection).values(connected_by=None))
+                await session.exec(text("UPDATE channel_accounts SET connected_by = NULL"))
+                await session.exec(text("DELETE FROM conversations"))
+                await session.exec(text("DELETE FROM contact_channels"))
+                await session.exec(text("DELETE FROM contacts"))
                 row = await session.get(User, actor)
                 await session.delete(row)
                 await session.commit()
@@ -213,7 +224,7 @@ async def run():
         for _ in range(10000):
             second.publish(("bounded", "queue"))
         check("slow clients have a bounded coalescing queue", queue.qsize() == 1)
-        second.unsubscribe(("bounded", "queue"), queue)
+        second.unsubscribe([("bounded", "queue")], queue)
 
         async with AsyncSession(engine) as session:
             await session.exec(text("SELECT pg_terminate_backend(pid) FROM pg_stat_activity "

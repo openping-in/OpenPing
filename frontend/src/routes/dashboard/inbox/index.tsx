@@ -6,9 +6,11 @@ import { API } from "@/lib/api";
 import { connectInboxLive, type InboxLiveState } from "@/lib/inbox-live";
 import type { TemplateComponents } from "@/lib/template-preview";
 import { Avatar, Skeleton, SkeletonRows, confirmAction } from "@/components/op";
+import { CHANNEL_NAME, ChannelIcon } from "@/components/channel-icon";
 import { TemplatePreview } from "@/components/template-preview";
 import { ContactButton, ContactPanel } from "@/ext/inbox";
 import { CONTACTS_LABEL } from "@/ext/shell";
+import { ReactionPicker, RichEditor, RichMenu, SentCards, richBody, richProblem, type Asset, type Post, type Rich, type SentCard } from "./-rich-message";
 
 export const Route = createFileRoute("/dashboard/inbox/")({
   // ?c=<conversation id> opens that chat, e.g. from Message on the Contacts page.
@@ -16,21 +18,29 @@ export const Route = createFileRoute("/dashboard/inbox/")({
   component: Inbox,
 });
 
+// One of our numbers or profiles. A disconnected one's chats stay readable.
+type Account = { id: string; channel: string; external_id: string | null; name: string | null; status: "active" | "reconnect" | "disconnected" };
 type Conversation = {
-  id: string; contact_id: string | null; phone: string | null; profile_name: string;
+  id: string; channel: string; account: Account; contact_id: string | null; phone: string | null; profile_name: string;
   preview?: string | null; content_unavailable?: boolean; last_activity_at?: string | null; last_inbound_at?: string | null; unread_count: number; revision: number; read_seq: number; can_reply: boolean;
-  media_enabled: boolean; reactions_enabled: boolean;
+  replies_enabled: boolean; templates_enabled: boolean; media_enabled: boolean; reactions_enabled: boolean;
+  text_limit: number; text_limit_unit: "characters" | "bytes";
+  // Message types this channel takes; whether a file can carry text; how many quick replies fit under a text.
+  sends: string[]; captions: boolean; images_per_message: number; quick_replies: number;
 };
 type Message = {
   id: string; seq: number; direction: "IN" | "OUT"; created_at: string; provider_at: string | null;
   wamid: string | null; state: string | null;
   content: { type: string; text: string; reply_to?: string; raw?: Record<string, unknown>; request?: Record<string, unknown>;
     // A template or buttons message: the parts WhatsApp shows around the body.
-    parts?: { header?: string; footer?: string; buttons?: string[] } };
+    parts?: { header?: string; footer?: string; buttons?: string[] };
+    cards?: SentCard[]; link?: string | null };
   event?: { error?: unknown; response?: { error?: unknown } };
   resent?: boolean;
   resendable?: boolean;
   media?: Media;
+  // Several pictures in one message, or its cards' pictures.
+  files?: Media[];
   quote?: { text: string };
   reaction?: { emoji: string };
 };
@@ -48,6 +58,7 @@ type Template = {
 type Values = { header: Record<string, string>; body: Record<string, string>; buttons: Record<string, string> };
 const NO_VALUES: Values = { header: {}, body: {}, buttons: {} };
 const INBOX_CHANGED = "app:inbox-changed";
+const INSTAGRAM_FILES = "image/jpeg,image/png,image/gif,video/mp4,video/quicktime,video/webm,video/ogg,video/x-msvideo,audio/aac,audio/mp4,audio/x-m4a,audio/wav,application/pdf";
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API}${path}`, { credentials: "include", ...init });
@@ -73,7 +84,8 @@ function withBroadcasts({ messages, broadcasts, before_seq }: Thread): (Message 
   const target = (m: Message) => (m.content.raw?.reaction as { message_id?: string } | undefined)?.message_id;
   const items: (Message | BroadcastMessage)[] = [];
   for (const m of messages) {
-    if (m.content.type === "reaction" && loaded.has(target(m) ?? null)) continue;
+    const on = target(m);
+    if (m.content.type === "reaction" && on && loaded.has(on)) continue;
     while (shown.length && new Date(shown[0].sent_at).getTime() <= at(m)) items.push(shown.shift()!);
     items.push(m);
   }
@@ -107,6 +119,7 @@ function Attachment({ media }: { media: Media }) {
 // attachment already shows that, so only a real caption stays.
 function bubbleText(m: Message) {
   const { type, text } = m.content;
+  if (type === "carousel" || type === "image" && m.files?.length) return "";
   if (m.media?.state !== "READY") return text || `[${type}]`;
   if (m.media.kind === "sticker" || text === m.media.filename || text.toLowerCase() === m.media.kind) return "";
   return text;
@@ -166,7 +179,7 @@ function UnsupportedNote({ raw }: { raw?: Record<string, unknown> }) {
     <CircleAlert size={18} className="mt-0.5 flex-none opacity-75" />
     <div className="min-w-0">
       <div className="text-[13.5px] font-semibold">{label} can't be shown here</div>
-      <div className="text-xs opacity-75">WhatsApp doesn't share this message type with apps. Check it on the phone, or ask them to send it as text.</div>
+      <div className="text-xs opacity-75">This kind of message isn't shared with apps. Check it on the phone, or ask them to send it as text.</div>
     </div>
   </div>;
 }
@@ -239,6 +252,9 @@ function Inbox() {
   const [listLoaded, setListLoaded] = useState(false);
   const [query, setQuery] = useState("");
   const [onlyUnread, setOnlyUnread] = useState(false);
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  // "" for every account, else the query that narrows the list: "channel=…" or "account_id=…".
+  const [from, setFrom] = useState("");
   const { c: initial } = Route.useSearch();
   const navigate = useNavigate();
   const [selected, setSelected] = useState<string | null>(initial ?? null);
@@ -253,7 +269,9 @@ function Inbox() {
   const [templates, setTemplates] = useState<Template[]>([]);
   const [templateId, setTemplateId] = useState("");
   const [values, setValues] = useState<Values>(NO_VALUES);
-  const [asset, setAsset] = useState<{ id: string; kind: string; filename: string } | null>(null);
+  // Files of the next message: several only when they are all pictures and the channel takes that.
+  const [assets, setAssets] = useState<Asset[]>([]);
+  const [rich, setRich] = useState<Rich | null>(null);
   const [uploading, setUploading] = useState(false);
   const [starting, setStarting] = useState(false);
   const [pickTemplate, setPickTemplate] = useState(false);
@@ -277,12 +295,12 @@ function Inbox() {
 
   const loadList = useCallback(async (cursor?: string) => {
     const data = await api<{ conversations: Conversation[]; next_cursor: string | null }>(
-      `/inbox/conversations?q=${encodeURIComponent(query)}&unread=${onlyUnread}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
+      `/inbox/conversations?q=${encodeURIComponent(query)}&unread=${onlyUnread}${from ? `&${from}` : ""}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
     setConversations((old) => cursor ? [...old, ...data.conversations.filter((c) => !old.some((x) => x.id === c.id))] : data.conversations);
     setListCursor(data.next_cursor);
     setListError("");
     setListLoaded(true);
-  }, [query, onlyUnread]);
+  }, [query, onlyUnread, from]);
 
   useEffect(() => {
     let stopped = false, active = false, dirty = false, urgent = false, failures = 0;
@@ -351,12 +369,13 @@ function Inbox() {
 
   useEffect(() => {
     void api<{ templates: Template[] }>("/broadcasts/templates").then((d) => setTemplates(d.templates)).catch(() => {});
+    void api<{ accounts: Account[] }>("/inbox/accounts").then((d) => setAccounts(d.accounts)).catch(() => {});
   }, []);
 
   function selectConversation(cid: string | null) {
     selectedRef.current = cid;
     threadRef.current = null;
-    setThread(null); setThreadError(""); setSendError(""); setQuote(null); setAsset(null); setTemplateId(""); setValues(NO_VALUES); setPickTemplate(false); setAtBottom(true);
+    setThread(null); setThreadError(""); setSendError(""); setQuote(null); setAssets([]); setRich(null); setTemplateId(""); setValues(NO_VALUES); setPickTemplate(false); setAtBottom(true);
     setDraft(cid ? drafts.current.get(cid) ?? "" : "");
     setSelected(cid);
   }
@@ -384,7 +403,7 @@ function Inbox() {
   }, [thread?.through_seq, selected]);
 
   async function submit(resend?: Message, reaction?: string) {
-    if (!selected || sending) return;
+    if (!selected || sending || !c) return;
     const cid = selected;
     setSending(true); setSendError("");
     try {
@@ -392,15 +411,21 @@ function Inbox() {
         ? { type: "reaction", reply_to: resend?.id, emoji: reaction }
         : resend ? { ...resend.content.request, resend_of: resend.id }
         : templateId ? { type: "template", template_id: templateId, variables: values, reply_to: quote?.id }
-        : asset ? { type: asset.kind, asset_id: asset.id, text: draft, reply_to: quote?.id }
+        : rich ? { ...richBody(rich, draft), reply_to: quote?.id }
+        : assets.length ? { type: assets[0].kind, ...(assets.length > 1 ? { asset_ids: assets.map((a) => a.id) } : { asset_id: assets[0].id }), text: c.captions ? draft : "", reply_to: quote?.id }
         : { type: "text", text: draft, reply_to: quote?.id };
       // A FAILED reply never reached Meta, so only UNKNOWN carries duplicate risk.
       if (resend && reaction === undefined) body.confirm_duplicate_risk = resend.state === "UNKNOWN";
       await api(`/inbox/conversations/${cid}/messages`, json(body));
+      if (!resend && draft.trim() && !templateId && !body.text) {
+        // This one can't carry text, so what was typed follows as its own message. If that fails, only it is left to send.
+        if (selectedRef.current === cid) { setQuote(null); setAssets([]); setRich(null); }
+        await api(`/inbox/conversations/${cid}/messages`, json({ type: "text", text: draft }));
+      }
       // Resends and reactions don't come from the composer, so the agent's draft stays.
       if (!resend) {
         drafts.current.delete(cid);
-        if (selectedRef.current === cid) { setDraft(""); setQuote(null); setAsset(null); setTemplateId(""); setValues(NO_VALUES); setPickTemplate(false); }
+        if (selectedRef.current === cid) { setDraft(""); setQuote(null); setAssets([]); setRich(null); setTemplateId(""); setValues(NO_VALUES); setPickTemplate(false); }
       }
       window.dispatchEvent(new Event(INBOX_CHANGED));
     } catch (e) {
@@ -408,28 +433,59 @@ function Inbox() {
     } finally { setSending(false); }
   }
 
-  async function attach(file: File) {
-    if (!selected) return;
-    const cid = selected;
-    const kind = file.type === "image/webp" ? "sticker" : file.type.startsWith("image/") ? "image" : file.type.startsWith("audio/") ? "audio" : file.type.startsWith("video/") ? "video" : "document";
+  async function upload(cid: string, kind: string, file: File) {
     const body = new FormData(); body.append("file", file);
+    return api<Asset>(`/inbox/media?kind=${kind}&conversation_id=${cid}`, { method: "POST", body });
+  }
+
+  async function attach(files: File[]) {
+    if (!selected || !c || !files.length) return;
+    const cid = selected;
+    const kindOf = (file: File) => file.type === "image/webp" && c.sends.includes("sticker") ? "sticker" : file.type.startsWith("image/") ? "image" : file.type.startsWith("audio/") ? "audio" : file.type.startsWith("video/") ? "video" : "document";
+    const pictures = c.images_per_message > 1 && files.every((f) => kindOf(f) === "image");
+    // More pictures join the ones already there; anything else goes alone.
+    const kept = pictures && assets.every((a) => a.kind === "image") ? assets : [];
+    if (files.length > 1 && !pictures) { setSendError("Only pictures can be sent together. Send other files one at a time."); return; }
+    if (kept.length + files.length > c.images_per_message) { setSendError(`Up to ${c.images_per_message} pictures fit in one message.`); return; }
     setUploading(true); setSendError("");
     try {
-      const data = await api<{ id: string; kind: string; filename: string }>(`/inbox/media?kind=${kind}`, { method: "POST", body });
-      if (selectedRef.current === cid) setAsset(data);
-    } catch (e) { setSendError((e as Error).message); }
+      const added: Asset[] = [];
+      for (const file of files) {
+        added.push(await upload(cid, kindOf(file), file));
+        if (selectedRef.current !== cid) return;
+        // What was attached stays until its replacement is uploaded.
+        setAssets([...kept, ...added]);
+      }
+    } catch (e) { if (selectedRef.current === cid) setSendError((e as Error).message); }
     finally { setUploading(false); }
+  }
+
+  async function sendHeart() {
+    if (!selected || sending) return;
+    const cid = selected;
+    setSending(true); setSendError("");
+    try {
+      await api(`/inbox/conversations/${cid}/messages`, json({ type: "heart", reply_to: quote?.id }));
+      if (selectedRef.current === cid) setQuote(null);
+      window.dispatchEvent(new Event(INBOX_CHANGED));
+    } catch (e) { if (selectedRef.current === cid) setSendError((e as Error).message); }
+    finally { setSending(false); }
   }
 
   const panel = "flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[22px] border border-[var(--op-line)] bg-[var(--op-card)]";
   const c = thread?.conversation;
   const name = c ? c.profile_name || (c.phone ? `+${c.phone}` : "Conversation") : "";
+  const channelsUsed = [...new Set(accounts.map((a) => a.channel))];
+  // Instagram counts bytes, so a Hindi letter or an emoji uses up several.
+  // Text above buttons has its own limit, which the editor checks.
+  const over = !!c && rich?.type !== "buttons" && (c.text_limit_unit === "bytes" ? new TextEncoder().encode(draft).length : draft.length) > c.text_limit;
   const view = (on: boolean) => `flex min-h-8 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[13px] font-semibold ${on ? "border-[var(--op-ink)] bg-[var(--op-solid)] text-white" : "border-[var(--op-line)] bg-[var(--op-card)] text-[var(--op-ink)]"}`;
   const template = templates.find((t) => String(t.id) === templateId);
   const templateReady = !!template && missingValues(template, values).length === 0;
   // Files only go with a free-form reply: not with a template, and not outside the 24-hour window.
-  const attachOff = !thread?.conversation.can_reply || !!templateId;
-  const canSend = thread && !sending && !uploading && thread.conversation.phone && (templateId ? templateReady : thread.conversation.can_reply && (draft.trim() || asset));
+  const attachOff = !thread?.conversation.can_reply || !!templateId || !!rich;
+  const problem = rich ? richProblem(rich, draft) : "";
+  const canSend = thread && !sending && !uploading && !over && thread.conversation.replies_enabled && (templateId ? templateReady : thread.conversation.can_reply && (rich ? !problem : draft.trim() || assets.length));
 
   return <div className="flex h-[calc(100dvh-150px)] min-h-[560px] gap-3 p-3.5 md:h-[calc(100dvh-88px)]">
     <section aria-label="Conversations" className={`${panel} ${selected ? "hidden lg:flex" : "flex"} w-full flex-none lg:w-[310px]`}>
@@ -445,17 +501,22 @@ function Inbox() {
           <button type="button" aria-pressed={onlyUnread} onClick={() => setOnlyUnread(true)} className={view(onlyUnread)}>Unread</button>
           <span role="status" className="ml-auto flex items-center gap-1.5 text-xs text-[var(--op-muted)]"><span className={`size-2 rounded-full ${liveState === "live" ? "bg-[#22A04B]" : "bg-[var(--op-line-3)]"}`} />{liveState === "live" ? "Live" : liveState === "offline" ? "Offline" : liveState === "connecting" ? "Connecting…" : "Reconnecting…"}</span>
         </div>
+        {accounts.length > 1 && <select aria-label="Show chats from" value={from} onChange={(e) => setFrom(e.target.value)} className="min-h-9 w-full cursor-pointer rounded-full border border-[var(--op-line)] bg-[var(--op-card)] px-3 text-[13px] font-semibold text-[var(--op-ink)]">
+          <option value="">All accounts</option>
+          {channelsUsed.length > 1 && channelsUsed.map((x) => <option key={x} value={`channel=${x}`}>All {CHANNEL_NAME[x] ?? x}</option>)}
+          {accounts.map((a) => <option key={a.id} value={`account_id=${a.id}`}>{accountLabel(a)}{a.status === "disconnected" ? " (disconnected)" : ""}</option>)}
+        </select>}
       </div>
       {listError && <p role="alert" className="mx-[18px] my-1 text-sm text-destructive">{listError}</p>}
       <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pt-0.5 pb-3">
-        {conversations.map((x) => { const label = x.profile_name || (x.phone ? `+${x.phone}` : "Phone-less customer"); return <button type="button" key={x.id} onClick={() => selectConversation(x.id)} className={`flex w-full cursor-pointer items-center gap-3 rounded-xl border-0 px-2.5 py-2.5 text-left text-[var(--op-ink)] ${selected === x.id ? "bg-[var(--op-chip)]" : "bg-transparent hover:bg-[var(--op-panel)]"}`}>
+        {conversations.map((x) => { const label = x.profile_name || (x.phone ? `+${x.phone}` : "Customer"); return <button type="button" key={x.id} onClick={() => selectConversation(x.id)} className={`flex w-full cursor-pointer items-center gap-3 rounded-xl border-0 px-2.5 py-2.5 text-left text-[var(--op-ink)] ${selected === x.id ? "bg-[var(--op-chip)]" : "bg-transparent hover:bg-[var(--op-panel)]"}`}>
           <span className="relative flex-none" title={x.can_reply ? "Reply window open" : undefined}>
             <Avatar name={label} size={46} />
             {x.can_reply && <span className="absolute right-0 bottom-0 size-3 rounded-full border-2 border-[var(--op-card)] bg-[#22A04B] box-content" />}
           </span>
           <span className="flex min-w-0 flex-1 flex-col gap-[3px]">
-            <span className="flex justify-between gap-2"><span className={`truncate text-sm ${x.unread_count ? "font-bold" : "font-semibold"}`}>{label}</span><span className={`flex-none text-xs ${x.unread_count ? "font-semibold text-[#C2410C]" : "text-[var(--op-muted)]"}`}>{when(x.last_activity_at)}</span></span>
-            <span className="flex items-center justify-between gap-2"><span className={`truncate text-[13px] ${x.unread_count ? "font-medium text-[var(--op-ink)]" : "text-[var(--op-muted)]"}`}>{x.content_unavailable ? "History temporarily unavailable" : x.preview || (x.phone ? `+${x.phone}` : "Reply unavailable for this identity")}</span>
+            <span className="flex justify-between gap-2"><span className={`truncate text-sm ${x.unread_count ? "font-bold" : "font-semibold"}`}>{(channelsUsed.length > 1 || x.channel !== "whatsapp") && <span className="mr-1.5 inline-flex align-[-2px]"><ChannelIcon channel={x.channel} /></span>}{label}</span><span className={`flex-none text-xs ${x.unread_count ? "font-semibold text-[#C2410C]" : "text-[var(--op-muted)]"}`}>{when(x.last_activity_at)}</span></span>
+            <span className="flex items-center justify-between gap-2"><span className={`truncate text-[13px] ${x.unread_count ? "font-medium text-[var(--op-ink)]" : "text-[var(--op-muted)]"}`}>{x.content_unavailable ? "History temporarily unavailable" : x.preview || (x.phone ? `+${x.phone}` : "")}</span>
               {x.unread_count > 0 && <span className="flex h-5 min-w-5 flex-none items-center justify-center rounded-full bg-[#C2410C] px-1.5 text-[11px] font-bold text-white">{x.unread_count}</span>}</span>
           </span>
         </button>; })}
@@ -478,7 +539,7 @@ function Inbox() {
             {c ? <Avatar name={name} size={44} /> : <Skeleton className="rounded-full" size={44} />}
             <div className="min-w-0">
               <div className="truncate text-base font-semibold tracking-[-0.01em]">{c ? name : <Skeleton className="my-1 h-4 w-40" />}</div>
-              {c && <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--op-muted)]">{c.phone && <span>+{c.phone}</span>}<Session key={c.id} c={c} /></div>}
+              {c && <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--op-muted)]">{c.phone && <span>+{c.phone}</span>}{accounts.length > 1 && <span className="flex min-w-0 items-center gap-1"><ChannelIcon channel={c.channel} size={12} /><span className="truncate">{accountLabel(c.account)}</span></span>}<Session key={c.id} c={c} /></div>}
             </div>
           </div>
           {c?.contact_id && <ContactButton contactId={c.contact_id} name={name} phone={c.phone} className="flex min-h-[38px] flex-none items-center gap-2 rounded-full border border-[var(--op-line-3)] bg-[var(--op-card)] px-2.5 text-[13px] font-semibold text-[var(--op-ink)] no-underline sm:px-3.5"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--op-ink)" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M9.5 5a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7zM3.5 19.5c.8-3.2 3.2-5 6-5s5.2 1.8 6 5" /></svg><span className="hidden sm:inline">View contact</span></ContactButton>}
@@ -501,22 +562,32 @@ function Inbox() {
               <Bubble m={m} first={first} />
               {m.wamid && <span className="flex flex-none gap-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
                 <button type="button" aria-label="Quote message" title="Reply" onClick={() => setQuote(m)} className="flex size-7 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--wa-bubble)] text-[var(--wa-muted)] shadow-sm hover:text-[var(--wa-ink)]"><Reply size={14} /></button>
-                {thread.conversation.reactions_enabled && <button type="button" aria-label="React with thumbs up" onClick={() => { void submit(m, "👍"); }} className="flex size-7 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--wa-bubble)] text-[13px] shadow-sm">👍</button>}
+                {thread.conversation.reactions_enabled && <ReactionPicker disabled={sending} onPick={(emoji) => { void submit(m, emoji); }} />}
               </span>}
             </div>
             {m.state === "FAILED" && <div className="text-xs text-destructive"><p className="m-0">{typeof m.event?.error === "string" ? m.event.error : "Send failed. Check permissions, suppression and template approval."}</p>{m.resent ? <p className="m-0 mt-1">Sent again</p> : m.resendable && (<button type="button" className="mt-1 cursor-pointer border-0 bg-transparent p-0 text-xs text-destructive underline" disabled={sending} onClick={() => { void submit(m); }}>Send again</button>)}</div>}
             {m.state === "UNKNOWN" && <div className="text-xs text-amber-700"><p className="m-0">Meta may have received this message. It will not be sent again automatically.</p>{m.resent ? <p className="m-0 mt-1">Sent again</p> : m.content.type === "text" && m.resendable && (<button type="button" className="mt-1 cursor-pointer border-0 bg-transparent p-0 text-xs text-amber-700 underline" disabled={sending} onClick={async () => { if (await confirmAction("Send this message again?", "Meta may already have this message. Sending again can create a duplicate.", "Send again")) void submit(m); }}>Send again with duplicate risk</button>)}</div>}
           </div>}
           </Fragment>)}
-          {thread && thread.messages.length === 0 && thread.broadcasts.length === 0 && <p className="py-10 text-center text-sm text-[var(--wa-muted)]">No messages yet. Start with an approved template.</p>}
+          {thread && thread.messages.length === 0 && thread.broadcasts.length === 0 && <p className="py-10 text-center text-sm text-[var(--wa-muted)]">{c?.templates_enabled ? "No messages yet. Start with an approved template." : "No messages yet."}</p>}
         </div>
         {thread && !atBottom && <button type="button" onClick={() => scroll.current?.scrollTo({ top: scroll.current.scrollHeight, behavior: "smooth" })} className="relative z-10 -mt-12 mb-3 flex cursor-pointer items-center gap-1.5 self-center rounded-full border-0 bg-[var(--wa-bubble)] px-3.5 py-2 text-xs font-semibold text-[var(--wa-ink)] shadow-[0_2px_8px_rgba(11,20,26,0.25)]"><ArrowDown size={14} />Jump to latest{c && c.unread_count > 0 ? ` · ${c.unread_count} new` : ""}</button>}
         {thread && <div className="flex flex-col gap-2.5 bg-[var(--wa-bar)] px-3 py-2.5">
-          {!thread.conversation.phone && <p className="m-0 text-sm text-[var(--op-muted)]">This sender has no verified phone number. Replying is unavailable.</p>}
+          {thread.conversation.account.status !== "active" && <p className="m-0 text-sm text-[var(--op-muted)]">{accountLabel(thread.conversation.account)} is {thread.conversation.account.status === "reconnect" ? "waiting to be reconnected in Settings" : "disconnected"}, so this chat can only be read.</p>}
+          {over && <p role="alert" className="m-0 text-sm text-destructive">This is too long for {CHANNEL_NAME[thread.conversation.channel] ?? "this channel"}. Send it in parts.</p>}
+          {thread.conversation.channel === "whatsapp" && !thread.conversation.phone && <p className="m-0 text-sm text-[var(--op-muted)]">This sender has no verified phone number. Replying is unavailable.</p>}
           {sendError && <p role="alert" className="m-0 text-sm text-destructive">{sendError}</p>}
           {quote && <div className="flex items-center justify-between rounded-xl bg-[var(--op-chip)] px-3 py-2 text-xs"><span className="truncate">Replying to: {quote.content.text}</span><button type="button" className="cursor-pointer border-0 bg-transparent" onClick={() => setQuote(null)} aria-label="Remove quote"><X size={14} /></button></div>}
-          {asset && <p className="m-0 flex items-center justify-between rounded-xl bg-[var(--op-chip)] px-3 py-2 text-xs">Attachment: {asset.filename}<button type="button" className="cursor-pointer border-0 bg-transparent" onClick={() => setAsset(null)} aria-label="Remove attachment"><X size={14} /></button></p>}
-          {(pickTemplate || templateId || !thread.conversation.can_reply) && <TemplatePicker
+          {assets.length > 0 && <ul aria-label="Attachments" className="m-0 flex list-none flex-wrap gap-1.5 p-0">{assets.map((a) => <li key={a.id} className="flex min-w-0 items-center gap-2 rounded-xl bg-[var(--op-chip)] px-3 py-2 text-xs">
+            {a.kind === "image" && <img src={`${API}/inbox/media/${a.id}`} alt="" className="size-8 flex-none rounded-md object-cover" />}<span className="max-w-48 truncate">{a.filename}</span>
+            <button type="button" disabled={uploading} className="cursor-pointer border-0 bg-transparent disabled:opacity-40" onClick={() => setAssets((old) => old.filter((x) => x.id !== a.id))} aria-label={`Remove ${a.filename}`}><X size={14} /></button>
+          </li>)}</ul>}
+          {rich && c && <RichEditor key={`${c.id}-${rich.type}`} rich={rich} maxReplies={c.quick_replies} problem={problem}
+            upload={c.media_enabled ? (file) => upload(c.id, "image", file) : null} imageUrl={(id) => `${API}/inbox/media/${id}`}
+            loadPosts={(after) => api<{ posts: Post[]; after: string | null }>(`/inbox/conversations/${c.id}/posts${after ? `?after=${encodeURIComponent(after)}` : ""}`)}
+            onChange={(update) => setRich((old) => old && update(old))} onClose={() => setRich(null)} />}
+          {draft.trim() && !c?.captions && (assets.length > 0 || rich?.type === "carousel" || rich?.type === "post") && <p className="m-0 text-xs text-[var(--op-muted)]">Your text will follow as its own message.</p>}
+          {thread.conversation.templates_enabled && (pickTemplate || templateId || !thread.conversation.can_reply) && <TemplatePicker
             templates={templates} template={template} values={values} disabled={sending}
             required={!thread.conversation.can_reply}
             onPick={(id) => { setTemplateId(id); setValues(NO_VALUES); }}
@@ -524,9 +595,10 @@ function Inbox() {
             onClose={() => { setTemplateId(""); setValues(NO_VALUES); setPickTemplate(false); }}
           />}
           <div className="flex items-end gap-1">
-            {thread.conversation.media_enabled && <label className={`flex size-10 flex-none items-center justify-center rounded-full ${attachOff ? "cursor-default opacity-40" : "cursor-pointer hover:bg-[var(--wa-code)]"} ${uploading ? "animate-pulse" : ""}`} title={uploading ? "Uploading…" : templateId ? "Attachments can't be sent with a template" : !thread.conversation.can_reply ? "Attachments need an open reply window" : "Attach file"}><input type="file" className="sr-only" disabled={attachOff || uploading || sending} onChange={(e) => { const file = e.target.files?.[0]; if (file) void attach(file); e.target.value = ""; }} /><span className="sr-only">Attach file</span><Paperclip size={21} className="text-[var(--wa-muted)]" /></label>}
-            <button type="button" aria-label="Use a template" aria-pressed={pickTemplate || !!templateId} onClick={() => { if (pickTemplate || templateId) { setTemplateId(""); setValues(NO_VALUES); setPickTemplate(false); } else setPickTemplate(true); }} className={`flex size-10 flex-none cursor-pointer items-center justify-center rounded-full border-0 ${pickTemplate || templateId ? "bg-[var(--wa-code)]" : "bg-transparent hover:bg-[var(--wa-code)]"}`}><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke={pickTemplate || templateId ? "var(--wa-send)" : "var(--wa-muted)"} strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M7.5 3.5h9a3 3 0 0 1 3 3v11a3 3 0 0 1-3 3h-9a3 3 0 0 1-3-3v-11a3 3 0 0 1 3-3zM8.5 8.5h7M8.5 12h7M8.5 15.5h4" /></svg></button>
-            {templateId ? <span className="flex min-h-10 flex-1 items-center rounded-[20px] bg-[var(--wa-input)] px-4 text-[14.5px] text-[var(--wa-muted)]">{templateReady ? "Template ready to send" : "Fill in the template values above"}</span> : !thread.conversation.can_reply ? <span className="flex min-h-10 flex-1 items-center rounded-[20px] bg-[var(--wa-input)] px-4 text-[14.5px] text-[var(--wa-muted)]">Choose a template above to message them</span> : <textarea aria-label="Reply text" placeholder="Type a message" rows={1} maxLength={4096} value={draft} disabled={sending} onChange={(e) => { setDraft(e.target.value); if (selected) drafts.current.set(selected, e.target.value); }} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && canSend) { e.preventDefault(); void submit(); } }} className="max-h-32 min-h-10 min-w-0 flex-1 resize-none border-0 rounded-[20px] bg-[var(--wa-input)] px-4 text-[14.5px] text-[var(--wa-ink)] py-[9px] leading-[22px] outline-none placeholder:text-[var(--wa-muted)] [field-sizing:content]" />}
+            {thread.conversation.media_enabled && <label className={`flex size-10 flex-none items-center justify-center rounded-full ${attachOff ? "cursor-default opacity-40" : "cursor-pointer hover:bg-[var(--wa-code)]"} ${uploading ? "animate-pulse" : ""}`} title={uploading ? "Uploading…" : templateId || rich ? "Attachments can't be sent with this kind of message" : !thread.conversation.can_reply ? "Attachments need an open reply window" : "Attach file"}><input type="file" className="sr-only" multiple={thread.conversation.images_per_message > 1} accept={thread.conversation.channel === "instagram" ? INSTAGRAM_FILES : undefined} disabled={attachOff || uploading || sending} onChange={(e) => { void attach([...e.target.files ?? []]); e.target.value = ""; }} /><span className="sr-only">Attach file</span><Paperclip size={21} className="text-[var(--wa-muted)]" /></label>}
+            <RichMenu can={thread.conversation} active={!!rich} disabled={!thread.conversation.can_reply || !thread.conversation.replies_enabled || sending || uploading || assets.length > 0} onPick={setRich} onHeart={() => { void sendHeart(); }} />
+            {thread.conversation.templates_enabled && <button type="button" aria-label="Use a template" aria-pressed={pickTemplate || !!templateId} onClick={() => { if (pickTemplate || templateId) { setTemplateId(""); setValues(NO_VALUES); setPickTemplate(false); } else setPickTemplate(true); }} className={`flex size-10 flex-none cursor-pointer items-center justify-center rounded-full border-0 ${pickTemplate || templateId ? "bg-[var(--wa-code)]" : "bg-transparent hover:bg-[var(--wa-code)]"}`}><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke={pickTemplate || templateId ? "var(--wa-send)" : "var(--wa-muted)"} strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M7.5 3.5h9a3 3 0 0 1 3 3v11a3 3 0 0 1-3 3h-9a3 3 0 0 1-3-3v-11a3 3 0 0 1 3-3zM8.5 8.5h7M8.5 12h7M8.5 15.5h4" /></svg></button>}
+            {templateId ? <span className="flex min-h-10 flex-1 items-center rounded-[20px] bg-[var(--wa-input)] px-4 text-[14.5px] text-[var(--wa-muted)]">{templateReady ? "Template ready to send" : "Fill in the template values above"}</span> : !thread.conversation.can_reply ? <span className="flex min-h-10 flex-1 items-center rounded-[20px] bg-[var(--wa-input)] px-4 text-[14.5px] text-[var(--wa-muted)]">{thread.conversation.templates_enabled ? "Choose a template above to message them" : "Their last message was over 24 hours ago. You can reply once they write again."}</span> : <textarea aria-label="Reply text" placeholder="Type a message" rows={1} maxLength={thread.conversation.text_limit} value={draft} disabled={sending} onChange={(e) => { setDraft(e.target.value); if (selected) drafts.current.set(selected, e.target.value); }} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && canSend) { e.preventDefault(); void submit(); } }} className="max-h-32 min-h-10 min-w-0 flex-1 resize-none border-0 rounded-[20px] bg-[var(--wa-input)] px-4 text-[14.5px] text-[var(--wa-ink)] py-[9px] leading-[22px] outline-none placeholder:text-[var(--wa-muted)] [field-sizing:content]" />}
             <button type="button" aria-label={sending ? "Sending" : "Send"} disabled={!canSend} onClick={() => { void submit(); }} className="ml-1 flex size-10 flex-none cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--wa-send)] disabled:cursor-default disabled:opacity-40">{sending ? <LoaderCircle size={18} className="animate-spin text-white" /> : <Send size={18} className="text-white" />}</button>
           </div>
         </div>}
@@ -540,14 +612,16 @@ function Inbox() {
         {c.phone && <div className="text-[13px] text-[var(--op-muted)]">+{c.phone}</div>}
       </div>
       <div className="flex flex-col text-[13px]">
-        <div className="flex items-center gap-2.5 border-b border-[var(--op-line-2)] px-0.5 py-2.5"><span className="flex-1 text-[var(--op-muted)]">Reply window</span><span className={`font-semibold ${c.can_reply ? "text-[var(--op-ok)]" : "text-[var(--op-warn)]"}`}>{c.can_reply ? "Open" : "Template only"}</span></div>
+        <div className="flex items-center gap-2.5 border-b border-[var(--op-line-2)] px-0.5 py-2.5"><span className="flex-1 text-[var(--op-muted)]">Reply window</span><span className={`font-semibold ${c.can_reply ? "text-[var(--op-ok)]" : "text-[var(--op-warn)]"}`}>{c.can_reply ? "Open" : c.templates_enabled ? "Template only" : "Closed"}</span></div>
         <div className="flex items-center gap-2.5 border-b border-[var(--op-line-2)] px-0.5 py-2.5"><span className="flex-1 text-[var(--op-muted)]">Last message in</span><span className="font-medium">{c.last_inbound_at ? when(c.last_inbound_at) : "—"}</span></div>
-        <div className="flex items-center gap-2.5 px-0.5 py-2.5"><span className="flex-1 text-[var(--op-muted)]">Contact</span>{c.contact_id ? <Link to="/dashboard/contacts" search={{ q: c.phone ?? undefined }} className="font-semibold">In contacts</Link> : <span className="font-medium">Not saved</span>}</div>
+        <div className="flex items-center gap-2.5 px-0.5 py-2.5"><span className="flex-1 text-[var(--op-muted)]">Contact</span>{c.contact_id ? <Link to="/dashboard/contacts" search={{ q: c.phone ?? c.profile_name }} className="font-semibold">In contacts</Link> : <span className="font-medium">Not saved</span>}</div>
       </div>
       <ContactPanel contactId={c.contact_id} name={name} />
     </aside>}
   </div>;
 }
+
+const accountLabel = (a: Account) => (a.channel === "instagram" ? `@${a.name ?? a.external_id}` : a.name || CHANNEL_NAME[a.channel] || a.channel);
 
 // "9:18" today, "Yesterday", weekday this week, else a short date.
 function when(iso: string | null | undefined) {
@@ -582,8 +656,9 @@ function Bubble({ m, first }: { m: Message; first: boolean }) {
   const overPicture = !text && (ready === "image" || ready === "sticker");
   const stamp = <Stamp at={m.provider_at ?? m.created_at} state={out ? m.state : undefined} />;
   const { header, footer, buttons = [] } = m.content.parts ?? {};
+  const pictures = m.content.type === "image" ? m.files ?? [] : [];
   // Buttons sit under the time, so it can't float over the last line.
-  const inline = !!text && !buttons.length;
+  const inline = !!text && !buttons.length && !m.content.link;
   return <article className={ready === "sticker" && !text ? "relative" : `${bubble(out, first)} ${flush ? "p-1" : "px-2 py-1.5"}`}>
     {m.quote && <blockquote className="m-0 mb-1 rounded-md border-l-4 border-[var(--wa-action)] bg-[var(--wa-code)] px-2 py-1 text-[13px] leading-[18px]">{m.quote.text}</blockquote>}
     {m.content.reply_to && !m.quote && <p className="m-0 mb-1 text-xs text-[var(--wa-muted)]">Quoted reply</p>}
@@ -591,8 +666,11 @@ function Bubble({ m, first }: { m: Message; first: boolean }) {
       : contacts ? <ContactCards contacts={m.content.raw!.contacts as SharedContact[]} />
       : unsupported ? <UnsupportedNote raw={m.content.raw} /> : null}
     {m.media && <Attachment media={m.media} />}
+    {pictures.length > 0 && <div className="grid grid-cols-2 gap-1">{pictures.map((f) => <Attachment key={f.id} media={f} />)}</div>}
+    {m.content.cards && <SentCards cards={m.content.cards} imageUrl={(id) => m.files?.some((f) => f.id === id && f.state === "READY") ? `${API}/inbox/media/${id}` : null} />}
     {header && <p className="m-0 mb-1 font-semibold break-words">{header}</p>}
-    {text && <p className={`m-0 break-words whitespace-pre-wrap ${flush ? "px-1 pt-1 pb-0.5" : ""}`}>{text}{inline && !footer && <span aria-hidden="true" className={`inline-block h-3 ${out ? "w-[74px]" : "w-[54px]"}`} />}</p>}
+    {text && <p className={`m-0 break-words whitespace-pre-wrap ${m.content.type === "heart" ? "text-4xl leading-tight" : ""} ${flush ? "px-1 pt-1 pb-0.5" : ""}`}>{text}{inline && !footer && <span aria-hidden="true" className={`inline-block h-3 ${out ? "w-[74px]" : "w-[54px]"}`} />}</p>}
+    {m.content.link && <a href={m.content.link} target="_blank" rel="noreferrer" className="mt-1 flex items-center gap-1.5 text-[13px] font-medium text-[var(--wa-action)]"><ExternalLink size={13} />View post</a>}
     {footer && <p className="m-0 mt-1 text-[12.5px] break-words text-[var(--wa-muted)]">{footer}{inline && <span aria-hidden="true" className={`inline-block h-3 ${out ? "w-[74px]" : "w-[54px]"}`} />}</p>}
     {inline ? <span className={`absolute text-[var(--wa-muted)] ${flush ? "right-2 bottom-1.5" : "right-2 bottom-1"}`}>{stamp}</span>
       : overPicture ? <span className="absolute right-2 bottom-2 rounded bg-black/50 px-1.5 py-1 text-white">{stamp}</span>
@@ -628,7 +706,7 @@ function withRuns(items: Item[]) {
 // WhatsApp lets you reply freely for 24h after the customer's last message.
 function Session({ c }: { c: Conversation }) {
   const [now] = useState(Date.now); // ponytail: frozen per conversation open; the hour count is a hint, can_reply is the real gate.
-  if (!c.can_reply || !c.last_inbound_at) return <span className="rounded-md bg-[var(--op-warn-bg)] px-[7px] py-px font-semibold text-[var(--op-warn)] shadow-[inset_0_0_0_1px_var(--op-warn-line)]">Template required</span>;
+  if (!c.can_reply || !c.last_inbound_at) return <span className="rounded-md bg-[var(--op-warn-bg)] px-[7px] py-px font-semibold text-[var(--op-warn)] shadow-[inset_0_0_0_1px_var(--op-warn-line)]">{c.templates_enabled ? "Template required" : "Reply window closed"}</span>;
   const left = Math.max(1, Math.ceil(24 - (now - new Date(c.last_inbound_at).getTime()) / 3_600_000));
   return <span className="rounded-md bg-[var(--op-ok-bg)] px-[7px] py-px font-semibold text-[var(--op-ok)] shadow-[inset_0_0_0_1px_var(--op-ok-line)]">Session · {left}h left</span>;
 }
@@ -727,7 +805,7 @@ function TemplatePicker({ templates, template, values, disabled, required, onPic
 // Search saved contacts as you type, then open (or reuse) a conversation with one.
 function StartConversation({ onOpen }: { onOpen: (contactId: string) => Promise<void> }) {
   const [q, setQ] = useState("");
-  const [found, setFound] = useState<{ id: string; name: string; phone: { country_code: string; number: string } }[] | null>(null);
+  const [found, setFound] = useState<{ id: string; name: string; phone: { country_code: string; number: string } | null; instagram_username: string | null }[] | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -740,7 +818,7 @@ function StartConversation({ onOpen }: { onOpen: (contactId: string) => Promise<
     {error && <p role="alert" className="m-0 px-1 text-xs text-destructive">{error}</p>}
     {found?.map((x) => <button type="button" key={x.id} onClick={() => { setError(""); onOpen(x.id).catch((e: Error) => setError(e.message)); }} className="flex cursor-pointer items-center gap-2.5 rounded-xl border-0 bg-transparent px-1.5 py-1.5 text-left hover:bg-[var(--op-card)]">
       <Avatar name={x.name} size={30} />
-      <span className="flex min-w-0 flex-col"><span className="truncate text-[13px] font-semibold">{x.name}</span><span className="text-[11px] text-[var(--op-muted)]">+{[x.phone?.country_code, x.phone?.number].filter(Boolean).join(" ")}</span></span>
+      <span className="flex min-w-0 flex-col"><span className="truncate text-[13px] font-semibold">{x.name}</span><span className="text-[11px] text-[var(--op-muted)]">{x.phone ? `+${[x.phone.country_code, x.phone.number].filter(Boolean).join(" ")}` : x.instagram_username ? `@${x.instagram_username}` : ""}</span></span>
     </button>)}
     {found && !found.length && <p className="m-0 px-1 py-1 text-xs text-[var(--op-muted)]">No contacts match. Add them on the <Link to="/dashboard/contacts" className="font-semibold text-[#C2410C]">{CONTACTS_LABEL}</Link> page.</p>}
   </div>;

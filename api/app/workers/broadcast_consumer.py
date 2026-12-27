@@ -13,6 +13,8 @@ from app.core.queue import declare_send_queue
 from app.core.db import engine
 from app.core.settings import settings
 from app.core.whatsapp_connection import connected_numbers
+from app.models.channels import INSTAGRAM
+from app.repositories.channels import ChannelRepository
 
 logger = logging.getLogger(__name__)
 
@@ -54,10 +56,11 @@ async def consume(
 
 
 async def _numbers_to_consume() -> set[str]:
-    """The connected numbers, plus any number an unfinished broadcast sends from: replies to it
+    """The connected numbers and Instagram accounts, plus any number an unfinished broadcast sends from: replies to it
     come back on that number, and their jobs must not wait on a queue nobody reads."""
     async with AsyncSession(engine) as session:
-        return await BroadcastRepository(session).sending_numbers() | await connected_numbers(session)
+        return await BroadcastRepository(session).sending_numbers() | await connected_numbers(session) \
+            | (await ChannelRepository(session).connected_ids(INSTAGRAM) if settings.instagram_enabled else set())
 
 
 async def run_forever() -> None:

@@ -5,7 +5,6 @@ DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/openping_test
   .venv/bin/python -m tests.inbox.test_send
 """
 import asyncio
-import json
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -14,7 +13,6 @@ from sqlalchemy.engine import make_url
 from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.core import clickhouse
 from app.core import inbox_pending as pending
 from app.core import queue as send_queue
 from app.core import whatsapp_client as whatsapp
@@ -22,11 +20,10 @@ from app.core.audience import _redis
 from app.core.db import engine, init_db
 from app.core.settings import settings
 from app.models.contacts import OptOut
-from app.models.inbox import MessageKey
+from app.models.inbox import Message
 from app.models.templates import Template
 from app.models.whatsapp import WhatsAppConnection
-from app.repositories import inbox_storage as storage
-from app.services.inbox import stable
+from app.utils import inbox_status
 from app.workers import inbox_sender as sender
 from tests.auth.accounts import login_cookie
 from tests.broadcasts.test_broadcasts_api import drop_clickhouse, seed, use_clickhouse
@@ -76,9 +73,15 @@ async def run():
             return await conn.scalar(text(f"SELECT count(*) FROM {table}"))
 
     async def dispatched(message_id):
-        rows = await clickhouse.execute("SELECT any(payload) AS payload FROM inbox_content WHERE message_id = {m:String} FORMAT JSONEachRow",
-                                        params={"m": message_id})
-        return json.loads(json.loads(rows)["payload"])["dispatch"]
+        async with AsyncSession(engine) as session:
+            return (await session.get(Message, message_id)).content["dispatch"]
+
+    async def update(message_id, event):
+        async with AsyncSession(engine) as session:
+            message = await session.get(Message, message_id)
+            inbox_status.advance(message, event)
+            session.add(message)
+            await session.commit()
 
     try:
         with patch.object(whatsapp.WhatsApp, "request", new_callable=AsyncMock, side_effect=AssertionError("Unexpected Meta call")), \
@@ -111,14 +114,14 @@ async def run():
                 late = (await client.post("/send", json={**good, "reference": "order-1"}, headers=head)).json()
                 ok("a repeated reference returns the first message", late["duplicate"] and late["message_id"] in ids, late)
 
-                before = await count("inbox_message_keys")
+                before = await count("messages")
                 r = await client.get("/send", params=link)
                 ok("GET sends with the token in the link", r.status_code == 202 and r.headers["cache-control"] == "no-store", r.text)
                 sent = await dispatched(r.json()["message_id"])
                 ok("GET fills blanks, commas included", [p["text"] for p in sent["template"]["components"][0]["parameters"]] == ["Priya", "1,650.00"], sent)
                 reload = (await client.get("/send", params=link)).json()
                 ok("reloading the link doesn't send again", reload["duplicate"] and reload["message_id"] == r.json()["message_id"]
-                   and await count("inbox_message_keys") == before + 1, reload)
+                   and await count("messages") == before + 1, reload)
                 r = await client.get(f"/send?token={only}&to=+6591234567&template_id={booking.id}&body.1=a&body.2=b")
                 ok("a bare + in a link keeps its country code", (await dispatched(r.json()["message_id"]))["to"] == "6591234567", r.text)
 
@@ -130,7 +133,7 @@ async def run():
                 ok("a link token opens nothing else", (await client.get("/contacts", params={"token": only})).status_code == 401
                    and (await client.get("/contacts", headers=head)).status_code == 403)
 
-                people, chats = await count("contacts"), await count("inbox_conversations")
+                people, chats = await count("contacts"), await count("conversations")
                 new = {**good, "to": "+91 98000 33333"}
                 for name, change in (("a missing blank", {"variables": {"body": {"1": "Priya"}}}), ("a bad phone", {"to": "123"}),
                                      ("a missing file", {"template_id": report.id, "variables": {}}), ("an unknown field", {"phone": "1"}),
@@ -158,14 +161,14 @@ async def run():
                 ok("and from a link", (await dispatched(r.json()["message_id"]))["to"] == "919800044445", r.text)
                 r = await browser.post("/send", json={**new, "to": "9800044446", "country_code": "91"})
                 ok("the page's test names its own code", (await dispatched(r.json()["message_id"]))["to"] == "919800044446", r.text)
-                people, chats = await count("contacts"), await count("inbox_conversations")
+                people, chats = await count("contacts"), await count("conversations")
                 for to in ("77353", "447911123456", "PHONE_NUMBER"):
                     r = await client.post("/send", json={**new, "to": to}, headers={"Authorization": f"Bearer {india}"})
                     ok(f"a +91 token refuses {to}", r.status_code == 422 and "+91 phone number" in r.json()["detail"], r.text)
                 ok("too long is refused", (await client.post("/send", json={**new, "to": "+1234567890123456"}, headers=head)).status_code == 422)
                 ok("an unknown template is 404", (await client.post("/send", json={**new, "template_id": actor}, headers=head)).status_code == 404)
                 ok("a bad link is 422", (await client.get("/send", params={**link, "to": "123"})).status_code == 422)
-                ok("a refused send leaves no contact or chat", (people, chats) == (await count("contacts"), await count("inbox_conversations")))
+                ok("a refused send leaves no contact or chat", (people, chats) == (await count("contacts"), await count("conversations")))
 
                 for wrong in ({"text": "hi"}, {"headers": {"link": "https://x.test/a.pdf"}}):
                     r = await client.post("/send", json={**new, "variables": {**good["variables"], **wrong}}, headers=head)
@@ -193,14 +196,10 @@ async def run():
                 mid = first["message_id"]
                 r = await client.get(f"/send/{mid}", params={"token": only})
                 ok("status starts QUEUED", r.json() == {"message_id": mid, "state": "QUEUED", "error": None}, r.text)
-                async with AsyncSession(engine) as session:
-                    key = await session.get(MessageKey, mid)
-                await storage.event(key, stable("t", mid), {"status": "delivered"})
+                await update(mid, {"status": "delivered"})
                 ok("then DELIVERED", (await client.get(f"/send/{mid}", headers=head)).json()["state"] == "DELIVERED")
                 failed = again["message_id"]
-                async with AsyncSession(engine) as session:
-                    key = await session.get(MessageKey, failed)
-                await storage.event(key, stable("t", failed), {"status": "failed", "errors": [{"code": 1, "title": "No such number"}]})
+                await update(failed, {"status": "failed", "errors": [{"code": 1, "title": "No such number"}]})
                 r = (await client.get(f"/send/{failed}", headers=head)).json()
                 ok("a failure says why", r["state"] == "FAILED" and r["error"] == "No such number", r)
                 ok("an unknown message is 404", (await client.get(f"/send/{actor}", headers=head)).status_code == 404)

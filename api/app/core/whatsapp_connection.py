@@ -261,6 +261,7 @@ async def save_connection(
             webhook_verify_token="",
         )
 
+    replaced = connection.phone_number_id
     connection.waba_id = waba_id
     connection.phone_number_id = phone_number_id
     connection.access_token = access_token
@@ -277,10 +278,13 @@ async def save_connection(
     connection.connected_by = user_id
     connection.updated_at = utcnow()
 
+    if replaced and replaced != phone_number_id:
+        await account_disconnected(session, replaced)
     connection = await repo.save(connection)
-    apply_to_settings(connection)
-    await _contacts_follow(session)
+    await account_connected(session, connection)
+    await session.commit()
     await session.refresh(connection)  # the commit above expired it
+    apply_to_settings(connection)
     return connection
 
 
@@ -288,15 +292,22 @@ async def delete_connection(session: AsyncSession) -> None:
     repo = WhatsAppConnectionRepository(session)
     connection = await repo.get()
     if connection is not None:
+        await account_disconnected(session, connection.phone_number_id)
         await repo.delete(connection)
     apply_to_settings(None)
-    await _contacts_follow(session)
 
 
-async def _contacts_follow(session: AsyncSession) -> None:
-    from app.repositories.contacts import ContactRepository  # they import this module
-    from app.services.contacts import ContactService
-    await ContactService(ContactRepository(session)).follow_connection()
+async def account_connected(session: AsyncSession, connection: WhatsAppConnection) -> None:
+    """The number's inbox account, which outlives the connection. Uncommitted."""
+    from app.repositories.channels import ChannelRepository  # it imports the plugins' models
+    await ChannelRepository(session).whatsapp(
+        connection.waba_id, connection.phone_number_id, status="active", connected_by=connection.connected_by,
+        name=connection.display_phone_number)
+
+
+async def account_disconnected(session: AsyncSession, phone_number_id: str) -> None:
+    from app.repositories.channels import ChannelRepository
+    await ChannelRepository(session).disconnected("whatsapp", [phone_number_id])
 
 
 def token_hint(token: str) -> str:

@@ -111,7 +111,7 @@ async def start_flows(session: AsyncSession, messages: list[tuple[str, dict]]) -
             continue
         text, source = parsed
         # Stored by the inbox from the contact's WhatsApp profile, just before this runs.
-        contact = await ContactService(ContactRepository(session)).find_by_phone(waba, str(message["from"]))
+        contact = await ContactService(ContactRepository(session)).find_by_phone(await hooks.org_of_waba(session, waba), str(message["from"]))
         for flow in live[waba]:
             if not text and not _takes_any_message(flow):
                 continue

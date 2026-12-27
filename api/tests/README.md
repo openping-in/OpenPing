@@ -8,10 +8,11 @@ The checks keep their existing assertions, fixtures, and database safeguards.
 | `analytics/` | Campaign reports, ClickHouse schema, event deduplication, and outages |
 | `auth/` | Editing your profile and business details, the address you sign in with, changing your password, the devices you're signed in on, and API tokens |
 | `broadcasts/` | Payloads, media, pacing, API behavior, the Temporal workflow, crash recovery, and duplicate sends |
-| `contacts/` | Sheet parsing, phone normalization, contacts shared by users, one per phone and WABA |
+| `contacts/` | Sheet parsing, phone normalization, contacts shared by users, one per phone |
 | `discord/` | Bot startup, reconnects, a rejected token, shutdown, and `/ping` registration |
 | `flows/` | Message step settings, Cloud API payloads, how a flow run follows them, which messages start a flow, and keeping the WhatsApp token out of Temporal history |
-| `inbox/` | Inbox integration and authenticated WebSocket updates |
+| `inbox/` | Inbox integration, Instagram DMs, and authenticated WebSocket updates |
+| `migrations/` | Upgrading a database from before channels: joined contacts, copied chats, and an interrupted copy |
 | `templates/` | Meta payload round trips and template API behavior |
 | `uploads/` | Batch imports, audience retention, expiry, and recovery |
 | `webhooks/` | Reliability, signatures, and access-log redaction |
@@ -88,6 +89,12 @@ DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/openping_test
 
 DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/openping_tests_ws_local \
   uv run python -m tests.inbox.test_inbox_websocket
+
+DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/openping_tests_instagram \
+  uv run python -m tests.inbox.test_instagram
+
+DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/openping_tests_migrations \
+  uv run python -m tests.migrations.test_channels_migration
 ```
 
 The WebSocket suite requires a fresh database named `openping_tests_ws_*`.

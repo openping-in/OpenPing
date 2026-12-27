@@ -10,6 +10,7 @@ from app.core import clickhouse
 from app.repositories.broadcasts import BroadcastRepository
 from app.temporal.broadcasts import start_broadcast
 from app.core.db import engine
+from app.migrations import chat_content
 from app.temporal.activities.broadcast import ACTIVITIES as BROADCAST_ACTIVITIES
 from app.temporal.activities.flow_waits import clear_wait, last_inbound, register_wait
 from app.temporal.activities.one_time_code import one_time_code
@@ -58,6 +59,10 @@ async def sweep_forever() -> None:
 async def main() -> None:
     logging.basicConfig(level=logging.INFO)
     setup_plugins()
+    # The API (or app.migrate) updates the database; nothing may send before that has finished.
+    while not await chat_content.ready():
+        logger.info("Waiting for the database to be updated")
+        await asyncio.sleep(5)
     async with AsyncSession(engine) as session:
         await load_into_settings(session, validate_environment=True)
     await clickhouse.init_clickhouse()
