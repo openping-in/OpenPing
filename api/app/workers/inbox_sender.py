@@ -13,7 +13,8 @@ from app.services.contacts import ContactService
 from app.core.db import engine
 from app.core.settings import settings
 from app.core import inbox_pending as pending
-from app.utils import allowance, inbox_status
+from app.schemas.inbox import FILES
+from app.utils import allowance, inbox_status, public_files
 from app.utils.inbox_status import storable
 from app.core import queue as send_queue
 from app.core.coordinator import sender_turn
@@ -24,7 +25,7 @@ from app.models.channels import INSTAGRAM, WHATSAPP, InstagramConnection
 from app.models.inbox import Message
 from app.repositories.channels import ChannelRepository
 from app.repositories.inbox import InboxRepository
-from app.services.inbox import active_scope, changed, scoped_conversation, show, template_snapshot
+from app.services.inbox import active_scope, changed, scoped_conversation, show, stable, template_snapshot
 from app.models.templates import utcnow
 from app.repositories.templates import TemplateRepository
 from app.services.templates import TemplateService, with_sample_media
@@ -32,6 +33,8 @@ from app.core import whatsapp_client as whatsapp
 from app import channels
 
 logger = logging.getLogger(__name__)
+# Meta downloads the message's files, up to 25 MB, before it answers.
+SEND_TIMEOUT = 90.0
 
 
 class Retry(Exception):
@@ -44,6 +47,8 @@ async def validate(session, conversation, body):
     contacts = ContactService(ContactRepository(session))
     if conversation.channel == INSTAGRAM:
         return await validate_instagram(session, conversation, body)
+    if kind not in channels.rules(WHATSAPP).sends or body.get("quick_replies") or body.get("asset_ids"):
+        raise HTTPException(409, "This kind of message can't be sent on WhatsApp")
     waba, number, connection = await active_scope(session, phone_number_id=conversation.phone_number_id)
     configured = bool(connection and connection.access_token)
     if conversation.phone_number_id != number or conversation.waba_id != waba or not configured:
@@ -67,13 +72,7 @@ async def validate(session, conversation, body):
     if kind in {"image", "audio", "video", "document", "sticker"}:
         if not settings.inbox_media_enabled:
             raise HTTPException(409, "Attachment sending is not enabled")
-        asset = await repo.get_asset(body.get("asset_id"))
-        if not asset or asset.account_id != conversation.account_id or asset.kind != kind or asset.state != "READY":
-            raise HTTPException(422, "Attachment is not ready for this sender")
-        if asset.message_id:
-            owner = await repo.get_message(asset.message_id)
-            if owner and owner.conversation_id != conversation.id:
-                raise HTTPException(422, "Attachment belongs to another conversation")
+        await usable_asset(repo, conversation, body.get("asset_id"), kind)
     if kind == "reaction":
         if not settings.inbox_reactions_enabled:
             raise HTTPException(409, "Reactions await verification for the pinned API version")
@@ -82,19 +81,42 @@ async def validate(session, conversation, body):
             raise HTTPException(422, "Reaction target is unavailable or older than 30 days")
 
 
+async def usable_asset(repo, conversation, asset_id, kind):
+    asset = await repo.get_asset(asset_id)
+    if not asset or asset.account_id != conversation.account_id or asset.kind != kind or asset.state != "READY":
+        raise HTTPException(422, "Attachment is not ready for this sender")
+    if asset.message_id:
+        owner = await repo.get_message(asset.message_id)
+        if owner and owner.conversation_id != conversation.id:
+            raise HTTPException(422, "Attachment belongs to another conversation")
+
+
+def several(body) -> list[str]:
+    """The files of a message that can hold more than one: its pictures, or its cards'."""
+    return list(dict.fromkeys([*(body.get("asset_ids") or []), *(c["asset_id"] for c in body.get("cards") or [] if c.get("asset_id"))]))
+
+
 async def validate_instagram(session, conversation, body):
     can, kind = channels.rules(INSTAGRAM), body["type"]
     if not settings.instagram_enabled or conversation.account.status != "active" \
             or await session.get(InstagramConnection, conversation.account_id) is None:
         raise HTTPException(409, "Reconnect this Instagram account to reply")
-    if kind not in {"text", "reaction"}:
-        raise HTTPException(409, "Only text and reactions can be sent on Instagram yet")
+    if kind not in can.sends:
+        raise HTTPException(409, "This kind of message can't be sent on Instagram")
     if conversation.last_inbound_at is None or conversation.last_inbound_at <= utcnow() - can.reply_window:
         raise HTTPException(409, "The 24-hour reply window is closed. They need to message you again first.")
     if kind == "text" and len(body["text"].encode()) > can.text_limit:
         raise HTTPException(422, f"Instagram messages can be up to {can.text_limit} bytes")
+    if kind in FILES and body.get("text"):
+        raise HTTPException(422, "Instagram files have no caption. Send the text as its own message.")
+    repo = InboxRepository(session)
+    assets = [(body["asset_id"], kind)] if body.get("asset_id") else [(ref, "image") for ref in several(body)]
+    if assets and (off := channels.files_off(INSTAGRAM)):
+        raise HTTPException(409, off)
+    for asset_id, asset_kind in assets:
+        await usable_asset(repo, conversation, asset_id, asset_kind)
     if body.get("reply_to"):
-        target = await InboxRepository(session).get_message(body["reply_to"])
+        target = await repo.get_message(body["reply_to"])
         if not target or target.conversation_id != conversation.id or target.expired or not target.provider_message_id:
             raise HTTPException(422, "That message is unavailable in this conversation")
 
@@ -107,10 +129,83 @@ async def build_instagram(session, conversation, body):
         payload["sender_action"] = "react" if body.get("emoji") else "unreact"
         payload["payload"] = {"message_id": target.provider_message_id, **({"reaction": body["emoji"]} if body.get("emoji") else {})}
     else:
-        payload["message"] = {"text": body["text"]}
+        payload["message"] = instagram_message(body)
         if target:
             payload["reply_to"] = {"mid": target.provider_message_id}
     return payload
+
+
+def instagram_message(body) -> dict:
+    """Files are named by {"asset_id"}; `with_links` turns those into links when it is sent."""
+    kind = body["type"]
+    if kind == "text":
+        replies = [{"content_type": "text", "title": title, "payload": title} for title in body.get("quick_replies") or []]
+        return {"text": body["text"], **({"quick_replies": replies} if replies else {})}
+    if kind == "image":
+        images = [{"type": "image", "payload": {"asset_id": ref}} for ref in body.get("asset_ids") or [body["asset_id"]]]
+        return {"attachments": images if len(images) > 1 else images[0]}
+    if kind == "heart":
+        return {"attachment": {"type": "like_heart"}}
+    if kind == "post":
+        return {"attachment": {"type": "MEDIA_SHARE", "payload": {"id": body["post"]["id"]}}}
+    if kind == "buttons":
+        template = {"template_type": "button", "text": body["text"], "buttons": [_button(b) for b in body["buttons"]]}
+    elif kind == "carousel":
+        template = {"template_type": "generic", "elements": [{
+            "title": card["title"],
+            **({"subtitle": card["subtitle"]} if card.get("subtitle") else {}),
+            **({"image_url": {"asset_id": card["asset_id"]}} if card.get("asset_id") else {}),
+            **({"default_action": {"type": "web_url", "url": card["url"]}} if card.get("url") else {}),
+            **({"buttons": [_button(b) for b in card["buttons"]]} if card.get("buttons") else {}),
+        } for card in body["cards"]]}
+    else:
+        return {"attachment": {"type": "file" if kind == "document" else kind, "payload": {"asset_id": body["asset_id"]}}}
+    return {"attachment": {"type": "template", "payload": template}}
+
+
+def _button(button) -> dict:
+    # A tap comes back as a postback, whose title the thread shows.
+    return {"title": button["title"], **({"type": "web_url", "url": button["url"]} if button.get("url")
+                                         else {"type": "postback", "payload": button["title"]})}
+
+
+async def with_links(session, value):
+    """The request with each file's temporary public link. Made at sending, as links expire."""
+    if isinstance(value, list):
+        return [await with_links(session, item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    result = {}
+    for key, item in value.items():
+        if key == "asset_id":
+            asset = await InboxRepository(session).get_asset(item)
+            result["url"] = public_files.link(asset.id, asset.filename)
+        elif key == "image_url":
+            asset = await InboxRepository(session).get_asset(item["asset_id"])
+            result[key] = public_files.link(asset.id, asset.filename, public_files.CARD_FOR)
+        else:
+            result[key] = await with_links(session, item)
+    return result
+
+
+def instagram_snapshot(body) -> dict:
+    """What the thread shows. The text is also the chat list's preview and what a quote of it says."""
+    kind, text = body["type"], body.get("text", "")
+    if kind == "text" and body.get("quick_replies"):
+        return {"type": kind, "text": text, "parts": {"buttons": body["quick_replies"]}}
+    if kind == "buttons":
+        return {"type": kind, "text": text, "parts": {"buttons": [b["title"] for b in body["buttons"]]}}
+    if kind == "carousel":
+        return {"type": kind, "text": " · ".join(card["title"] for card in body["cards"]), "cards": body["cards"]}
+    if kind == "post":
+        return {"type": kind, "text": body["post"]["caption"] or "Shared a post", "link": body["post"]["url"]}
+    if kind == "reaction":
+        text = f"Reacted {body['emoji']}" if body.get("emoji") else "Removed a reaction"
+    elif kind == "heart":
+        text = "❤️"
+    elif kind in FILES:
+        text = f"{len(body['asset_ids'])} images" if len(body.get("asset_ids") or []) > 1 else kind.capitalize()
+    return {"type": kind, "text": text}
 
 
 async def build_dispatch(session, conversation, body):
@@ -174,13 +269,16 @@ async def stage(session, cid, actor, body):
     if body["type"] == "template":
         template = await TemplateService(TemplateRepository(session)).get(body["template_id"])
         shown = template_snapshot(template.components, dispatch["template"].get("components", []), template.name)
+    elif conversation.channel == INSTAGRAM:
+        shown = instagram_snapshot(body)
+    assets = several(body)
     message.content = storable({**shown, "sent_by": actor, "request": body, "dispatch": dispatch,
-                                "reply_to": body.get("reply_to"), "asset_id": body.get("asset_id")})
+                                "reply_to": body.get("reply_to"), "asset_id": body.get("asset_id"), **({"asset_ids": assets} if assets else {})})
     repo.add(message)
     await repo.flush()
     await show(session, message)
-    if body.get("asset_id"):
-        asset = await repo.get_asset(body["asset_id"])
+    for asset_id in [body["asset_id"]] if body.get("asset_id") else assets:
+        asset = await repo.get_asset(asset_id)
         if asset.message_id is None:
             asset.message_id = message.id
         # Reusing an attachment retains it for the new message's own horizon.
@@ -302,7 +400,7 @@ async def settle_interrupted(mid):
     async with AsyncSession(engine, expire_on_commit=False) as session:
         message = await InboxRepository(session).get_message(mid)
         if message and not message.expired:
-            await set_status(session, mid, {"status": "UNKNOWN", "error": "Interrupted send; Meta may have received it."})
+            await set_status(session, mid, {"status": "UNKNOWN", "error": "Interrupted send; Meta may have received it.", "at": utcnow().isoformat()})
 
 
 async def send(mid, *, client=None):
@@ -366,28 +464,61 @@ async def prepare_instagram(session, message, conversation):
         await fail(session, mid, error.detail)
         return None
     token = (await session.get(InstagramConnection, conversation.account_id)).access_token
+    payload = await with_links(session, content["dispatch"])
     await set_status(session, mid, {"status": "IN_FLIGHT"})
-    return content["dispatch"], token
+    return payload, token
 
 
 async def send_instagram(mid, account_id, payload, token, *, client=None):
     event, sent_id = {"status": "UNKNOWN"}, None
     try:
-        response = await Instagram(token, account_id=account_id, client=client).send_message(payload)
+        response = await Instagram(token, account_id=account_id, client=client, timeout=SEND_TIMEOUT).send_message(payload)
         sent_id = response.get("message_id")
         # Instagram reports no delivery, only reads: what it accepted is sent.
         event = {"status": "SENT", "response": response}
     except InstagramError as error:
         event = {"status": "FAILED" if error.refused else "UNKNOWN", "error": error.message, "response": {"error": error.payload}}
+    if event["status"] == "UNKNOWN":
+        event["at"] = utcnow().isoformat()  # how long its copy is waited for: see InboxRepository.sending
     async with AsyncSession(engine, expire_on_commit=False) as session:
         # A reaction gets no message ID of its own.
         sent_id = sent_id if "message" in payload else None
-        if sent_id:
-            # Its echo came first and couldn't be told from a message typed in the Instagram app.
-            twin = await InboxRepository(session).find_message(
-                (await InboxRepository(session).get_message(mid)).account_id, sent_id)
-            sent_id = None if twin and twin.id != mid else sent_id
+        if sent_id or event["status"] == "FAILED":
+            sent_id = await claim(session, mid, sent_id)
         await set_status(session, mid, event, provider_message_id=sent_id)
+
+
+async def claim(session, mid, sent_id):
+    """Give the reply the ID Meta answered with (None: refused); returns the one to record. The caller commits.
+    A copy that came first may have given it another's: one sent from the Instagram app meanwhile."""
+    repo = InboxRepository(session)
+    conversation = await repo.lock_conversation((await repo.get_message(mid)).conversation_id)
+    message = await repo.get_message(mid, for_update=True)
+    theirs = message.provider_message_id
+    twin = await repo.find_message(message.account_id, sent_id) if sent_id else None
+    if theirs is None:
+        # Ours came back first, but couldn't be told from one sent from the app.
+        return None if twin else sent_id
+    if theirs == sent_id:
+        return sent_id
+    message.provider_message_id = None
+    repo.add(message)
+    await repo.flush()
+    if twin:
+        # Ours was shown as the app's: that row is the app's from now on.
+        twin.provider_message_id = theirs
+        repo.add(twin)
+    else:
+        kind = message.type if message.type in FILES else "text"
+        app = Message(id=stable("echo", message.account_id, theirs, 0), conversation_id=conversation.id, account_id=message.account_id,
+                      provider_message_id=theirs, direction="OUT")
+        app.content = {"type": kind, "text": "" if kind in FILES else "Sent from Instagram", "sent_from": "instagram"}
+        inbox_status.advance(app, {"status": "SENT", "id": theirs})
+        repo.add(app)
+        await repo.flush()
+        await show(session, app)
+    await repo.flush()
+    return sent_id
 
 
 async def prepare(session, message, conversation, client):

@@ -5,9 +5,11 @@ from app.models.ids import Id
 from app.controllers import inbox as controller
 from app.services.inbox import inbox_session
 from app.schemas.inbox import ReadBody, SendBody, StartBody
+from app.utils.public_files import PREFIX
 
 router = APIRouter(prefix="/inbox", tags=["inbox"])
 media_router = APIRouter(prefix="/inbox/media", tags=["inbox"])
+public_router = APIRouter(include_in_schema=False)
 
 
 @router.get("/conversations")
@@ -32,6 +34,11 @@ async def start_conversation(body: StartBody, session: AsyncSession = Depends(in
 async def messages(cid: Id, request: Request, before_seq: int | None = Query(default=None, ge=1),
                    limit: int = Query(default=50, ge=1, le=100), session: AsyncSession = Depends(inbox_session)):
     return await controller.messages(session, request, cid, before_seq, limit)
+
+
+@router.get("/conversations/{cid}/posts")
+async def inbox_posts(cid: Id, after: str | None = Query(default=None, max_length=1024), session: AsyncSession = Depends(inbox_session)):
+    return await controller.posts(session, cid, after)
 
 
 @router.post("/conversations/{cid}/read")
@@ -63,3 +70,8 @@ async def download(asset_id: Id, session: AsyncSession = Depends(inbox_session))
 @media_router.post("/{asset_id}/retry", status_code=202)
 async def retry_download(asset_id: Id, session: AsyncSession = Depends(inbox_session)):
     return await controller.retry_download(session, asset_id)
+
+
+@public_router.api_route(PREFIX + "{asset_id}/{expires}/{signature}/{name}", methods=["GET", "HEAD"])
+async def inbox_public_file(asset_id: Id, expires: int, signature: str, name: str, session: AsyncSession = Depends(inbox_session)):
+    return await controller.public_file(session, asset_id, expires, signature)

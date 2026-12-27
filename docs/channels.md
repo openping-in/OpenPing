@@ -52,9 +52,14 @@ Off by default. Set `INSTAGRAM_ENABLED=true`, and `INBOX_REPLIES_ENABLED=true` t
 | | |
 | --- | --- |
 | Receives | Text, photos, video, voice, files, reactions, story replies and mentions, unsent messages |
-| Sends | Text (up to 1,000 bytes) and reactions, within 24 hours of the customer's last message |
+| Sends | Within 24 hours of the customer's last message: text (up to 1,000 bytes) with up to 13 quick replies, up to 10 pictures in one message, video, audio, PDF, text with up to 3 buttons, up to 10 cards side by side, one of the account's own posts, a heart, reactions |
 | Status | Sent and read. Meta reports no "delivered" |
 | Token | Lasts 60 days and is renewed daily once 30 or fewer are left. An account Meta no longer accepts shows "Reconnect" |
 
-Not yet: sending files (Meta fetches them from a public link, and OpenPing's files are private), and Instagram in
-broadcasts or automations.
+Files also need `INBOX_MEDIA_ENABLED=true` and an https `PUBLIC_API_URL`: Instagram takes a file only as a link. When
+one is sent, OpenPing gives Meta a signed link to that file alone (`/public/inbox-media/…`), which expires after an
+hour, or 30 days for a card's picture. Limits are Meta's: JPEG, PNG or GIF up to 8 MB; MP4, MOV, WebM, OGG or AVI video,
+AAC, M4A or WAV audio, and PDF up to 25 MB. Files can't have a caption, so the inbox sends the text as the next message.
+Meta shows quick replies and cards in the phone app, not on desktop.
+
+Instagram has no location or contact messages. Not yet: Instagram in broadcasts or automations.

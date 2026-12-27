@@ -19,7 +19,21 @@ logger = logging.getLogger(__name__)
 # Meta's attachment type -> ours. Anything else (a shared post, a reel) shows as a link or a label.
 _FILES = {"image": "image", "video": "video", "audio": "audio", "file": "document"}
 _LABELS = {"share": "Shared a post", "ig_post": "Shared a post", "ig_reel": "Shared a reel", "reel": "Shared a reel",
-           "story_mention": "Mentioned you in their story"}
+           "story_mention": "Mentioned you in their story", "like_heart": "❤️", "template": "Message with buttons"}
+
+# The replies of ours that a copy with this attachment can be of. Meta doesn't document how it copies the
+# ones without a file, so those may also come back as a message it can't describe.
+_CARDS = {"buttons", "carousel"}
+_COPIES = {**{theirs: {ours} for theirs, ours in _FILES.items()}, "like_heart": {"heart"}, "template": _CARDS,
+           **dict.fromkeys(("share", "ig_post", "ig_reel", "reel", "media_share"), {"post"})}
+
+
+def _copy_of(message: dict) -> set[str]:
+    attachments = message.get("attachments")
+    if isinstance(attachments, list) and attachments and isinstance(attachments[0], dict):
+        return _COPIES.get(str(attachments[0].get("type")).lower(), _CARDS | {"post"})
+    text = str(message.get("text") or "")
+    return {"heart"} if text.strip("\ufe0f") == "❤" else set() if text else _CARDS | {"post", "heart"}
 
 
 def _when(event: dict, received_at: datetime) -> datetime | None:
@@ -141,7 +155,7 @@ async def _echo(session, account, person, mid, message, received_at) -> None:
     if await repo.find_message(account.id, mid):
         return
     # Ours can come back before Meta's answer to the send did: it is that one, not another.
-    sending = await repo.sending_text(conversation.id, str(message.get("text") or ""))
+    sending = await repo.sending(conversation.id, str(message.get("text") or ""), _copy_of(message))
     if sending:
         sending.provider_message_id = mid
         inbox_status.advance(sending, {"status": "SENT", "id": mid})

@@ -343,7 +343,7 @@ Private volume:
 
 New directories use mode `0700`; committed files use `0600`. Transfers write a temporary file, flush and `fsync` it, atomically replace the deterministic destination, then `fsync` the directory. The database is updated after the file commit. A crash between those operations can leave a recoverable object/orphan rather than a second bubble.
 
-The API does not publish this directory as static content. A session-authenticated, business-scoped endpoint serves each asset. Documents use attachment disposition; other supported media can be inline. Responses set `nosniff`, `private, no-store` and a sandbox content-security policy.
+The API does not publish this directory as static content. A session-authenticated, business-scoped endpoint serves each asset. The one exception is a file sent on Instagram, which Meta downloads from `/public/inbox-media/…` without a session: each link is signed for one asset and expires (see [Channels](channels.md#instagram)). Documents use attachment disposition; other supported media can be inline. Responses set `nosniff`, `private, no-store` and a sandbox content-security policy.
 
 Every worker/API process accessing media must see the same volume. The current `LocalObjects` class is the storage implementation, not an implemented cloud-storage adapter. Independent hosts with separate local disks will not work correctly without additional storage work.
 
@@ -508,7 +508,7 @@ The provider read acknowledgement is separate: after the commit, a background ta
 
 ### 11.1 Request validation
 
-The reply endpoint validates a typed body with unknown fields forbidden. Supported types are text, template, image, audio, video, document, sticker and reaction, subject to feature gates.
+The reply endpoint validates a typed body with unknown fields forbidden. Supported types are text, template, image, audio, video, document, sticker and reaction, subject to feature gates; Instagram chats take a different set, listed in [Channels](channels.md#instagram).
 
 Text is nonempty and at most 4,096 characters. Image/video/document captions are at most 1,024 characters; audio/sticker/reaction/template messages do not accept text captions. Template variables must satisfy the existing broadcast-variable schema, be finite JSON and fit the 16,384-character serialized bound. Attachments require an asset; reactions require a target. These are implemented input checks, not a claim that every account/provider contract has been live-certified.
 

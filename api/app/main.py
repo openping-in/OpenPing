@@ -31,8 +31,8 @@ from app.routers.whatsapp import router as whatsapp_router
 from app.routers.instagram import router as instagram_router
 
 from app.utils.flow_media import LIMITS as FLOW_LIMITS
-from app.utils.inbox_media import LIMITS as INBOX_LIMITS
-from app.routers.inbox import media_router as inbox_media_router, router as inbox_router
+from app.utils.inbox_media import UPLOAD_LIMITS as INBOX_LIMITS
+from app.routers.inbox import media_router as inbox_media_router, public_router as inbox_public_router, router as inbox_router
 from app.workers import inbox_worker
 from app.workers.inbox_realtime import notifications
 from app.workers import webhook_worker
@@ -91,6 +91,7 @@ app.include_router(whatsapp_router)
 app.include_router(instagram_router)
 app.include_router(inbox_router)
 app.include_router(inbox_media_router)
+app.include_router(inbox_public_router)
 
 
 @app.get("/health")

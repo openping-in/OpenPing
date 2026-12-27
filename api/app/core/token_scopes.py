@@ -31,7 +31,7 @@ CATALOG = (
           ("GET /inbox/accounts", "GET /inbox/conversations", "GET /inbox/conversations/{id}/messages", "GET /inbox/media/{id}")),
     Scope("inbox:write", "Send messages", "Start chats, reply and send attachments",
           ("POST /inbox/conversations", "POST /inbox/conversations/{id}/messages", "POST /inbox/conversations/{id}/read",
-           "POST /inbox/media", "POST /inbox/media/{id}/retry")),
+           "POST /inbox/media", "POST /inbox/media/{id}/retry", "GET /inbox/conversations/{id}/posts")),
 )
 KEYS = tuple(scope.key for scope in CATALOG)
 

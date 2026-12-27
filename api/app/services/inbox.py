@@ -6,6 +6,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 import httpx
 from fastapi import HTTPException
+from instagram_sdk import Instagram, InstagramError
 from jwt import InvalidTokenError
 from sqlalchemy.orm.attributes import set_committed_value
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -17,7 +18,7 @@ from app.core.security import decode_access_token
 from app.repositories.contacts import ContactRepository
 from app.services.contacts import ContactService
 from app.core.settings import settings
-from app.models.channels import WHATSAPP, ContactChannel
+from app.models.channels import INSTAGRAM, WHATSAPP, ContactChannel, InstagramConnection
 from app.models.inbox import Conversation, MediaAsset, Message
 from app.repositories import reports
 from app.repositories.channels import ChannelRepository
@@ -356,7 +357,7 @@ def media_json(a):
 async def hydrate(session, c, messages, actor=None):
     repo = InboxRepository(session)
     resent = await repo.resent([m.id for m in messages if m.direction == "OUT"])
-    refs = {m.payload["asset_id"] for m in messages if m.payload and m.payload.get("asset_id")}
+    refs = {ref for m in messages if m.payload for ref in (m.payload.get("asset_id"), *m.payload.get("asset_ids", [])) if ref}
     assets = await repo.assets_for(c.account_id, [m.id for m in messages], refs) if messages else []
     media = {a.message_id: media_json(a) for a in assets}
     by_id = {a.id: media_json(a) for a in assets}
@@ -374,7 +375,10 @@ async def hydrate(session, c, messages, actor=None):
             "state": state, "event": event, "resent": message.id in resent,
             "resendable": bool(content and content.get("request")) and message.id not in resent
                 and (state == "UNKNOWN" or state == "FAILED" and inbox_status.resendable(event)),
-            "reaction": message.reaction, "media": None if message.type == "deleted" else by_id.get((content or {}).get("asset_id")) or media.get(message.id),
+            "reaction": message.reaction, "media": None if message.type == "deleted" or (content or {}).get("asset_ids")
+                else by_id.get((content or {}).get("asset_id")) or media.get(message.id),
+            # Several pictures in one message, or its cards' pictures.
+            "files": [by_id[ref] for ref in (content or {}).get("asset_ids", []) if ref in by_id],
             "quote": await _quote(repo, c, quote_id, actor) if quote_id else None})
     return result
 
@@ -501,6 +505,24 @@ async def messages_page(session, cid, before_seq, limit):
     """(conversation, messages newest first, limit + 1 when there are older ones)."""
     c = await scoped_conversation(session, cid)
     return c, await InboxRepository(session).messages_page(cid, before_seq, limit)
+
+
+async def own_posts(session, cid, after=None) -> dict:
+    """The posts of this chat's Instagram account, newest first, to share one in it."""
+    account = (await scoped_conversation(session, cid)).account
+    connection = await session.get(InstagramConnection, account.id) if account.channel == INSTAGRAM else None
+    if connection is None or not settings.instagram_enabled:
+        raise HTTPException(409, "This chat's account has no Instagram posts to share")
+    try:
+        found = await Instagram(connection.access_token, account_id=account.external_id).request(
+            "GET", f"{account.external_id}/media", timeout=15,
+            params={"fields": "id,caption,media_url,thumbnail_url,permalink,timestamp", "limit": 24, **({"after": after} if after else {})})
+    except InstagramError as error:
+        raise HTTPException(502, error.message) from error
+    paging = found.get("paging") or {}
+    return {"posts": [{"id": p["id"], "caption": p.get("caption") or "", "image": p.get("thumbnail_url") or p.get("media_url"),
+                       "url": p.get("permalink"), "at": p.get("timestamp")} for p in found.get("data") or []],
+            "after": (paging.get("cursors") or {}).get("after") if paging.get("next") else None}
 
 
 async def mark_read(session, cid, through_seq):

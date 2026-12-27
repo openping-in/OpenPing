@@ -144,12 +144,17 @@ class InboxRepository:
             ContactChannel.contact_id == contact_id, Conversation.account_id.in_(account_ids))
             .order_by(Conversation.last_activity_at.desc().nulls_last()).limit(1))).first()
 
-    async def sending_text(self, cid: str, body: str) -> Message | None:
-        """The oldest reply with this text whose send Meta hasn't answered yet."""
+    async def sending(self, cid: str, body: str, kinds: set[str]) -> Message | None:
+        """The oldest reply Meta hasn't answered yet that a copy with this text, or of these types, is of."""
+        # Two files look alike, so one whose send got no answer is only matched for a while.
+        same = and_(Message.type.in_(kinds), or_(Message.status == "IN_FLIGHT", and_(
+            Message.status == "UNKNOWN", Message.status_event["at"].astext > (utcnow() - timedelta(minutes=10)).isoformat())))
+        if body:
+            same = or_(same, and_(Message.type.in_(["text", "buttons"]), Message.text == body, Message.status.in_(["IN_FLIGHT", "UNKNOWN"])))
         return (await self.session.exec(select(Message).where(
-            Message.conversation_id == cid, Message.direction == "OUT", Message.provider_message_id.is_(None),
-            Message.status.in_(["IN_FLIGHT", "UNKNOWN"]), Message.type == "text", Message.text == body)
-            .order_by(Message.seq).limit(1).with_for_update())).first()
+            Message.conversation_id == cid, Message.direction == "OUT", Message.provider_message_id.is_(None), same)
+            # The one being sent now, before an older one that got no answer.
+            .order_by(Message.status != "IN_FLIGHT", Message.seq).limit(1).with_for_update())).first()
 
     async def parts(self, account_id: str, provider_message_id: str) -> list[Message]:
         """A message and the rows its further attachments were stored as (`<id>#1`…)."""

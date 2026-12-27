@@ -1,7 +1,10 @@
-"""Keep webhook handshake credentials out of Uvicorn's request logs."""
+"""Keep webhook handshake credentials and public file links out of Uvicorn's request logs."""
 
 import logging
+import re
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+from app.utils.public_files import PREFIX
 
 
 class RedactQuerySecrets(logging.Filter):
@@ -10,7 +13,13 @@ class RedactQuerySecrets(logging.Filter):
         if not isinstance(record.args, tuple) or len(record.args) != 5:
             return True
         path = record.args[2]
-        if not isinstance(path, str) or "?" not in path:
+        if not isinstance(path, str):
+            return True
+        if PREFIX in path:
+            # The asset stays, for tracing; its signature opens the file.
+            path = re.sub(rf"({re.escape(PREFIX)}[^/?]*).*", r"\1/REDACTED", path)
+            record.args = (*record.args[:2], path, *record.args[3:])
+        if "?" not in path:
             return True
         parts = urlsplit(path)
         parameters = parse_qsl(parts.query, keep_blank_values=True)

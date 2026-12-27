@@ -21,20 +21,24 @@ from app.workers import inbox_sender as sender
 from app.workers.inbox_realtime import account_channel, notifications, templates_channel
 from app.services import inbox as service
 from app.utils.inbox_media import (
+    INSTAGRAM_LIMITS,
     LIMITS,
     MIMES,
     LocalObjects,
+    header,
+    instagram_outgoing_type,
     validate_codecs,
     validate_outgoing_image,
     validate_type,
 )
 from app import channels
-from app.models.channels import WHATSAPP
+from app.models.channels import INSTAGRAM, WHATSAPP
 from app.models.inbox import MediaAsset
 from app.repositories.channels import ChannelRepository
 from app.dependencies import current_user_id
 from app.models.templates import utcnow
 from app.core.whatsapp_connection import active_scope
+from app.utils import public_files
 from app.utils.origins import allowed_origin
 
 logger = logging.getLogger(__name__)
@@ -65,7 +69,8 @@ def capabilities(c):
     return {"can_reply": connected and bool(c.last_inbound_at and c.last_inbound_at > utcnow() - can.reply_window),
             "replies_enabled": settings.inbox_replies_enabled and connected,
             "templates_enabled": can.templates,
-            "media_enabled": settings.inbox_media_enabled and can.send_media,
+            "media_enabled": channels.files_off(c.channel) is None,
+            "sends": sorted(can.sends), "captions": can.captions, "images_per_message": can.images_per_message, "quick_replies": can.quick_replies,
             "reactions_enabled": settings.inbox_reactions_enabled if c.channel == WHATSAPP else True,
             "text_limit": can.text_limit, "text_limit_unit": can.text_limit_unit}
 
@@ -111,6 +116,10 @@ async def messages(session, request: Request, cid, before_seq, limit):
             "revision": c.revision}
 
 
+async def posts(session, cid, after):
+    return await service.own_posts(session, cid, after)
+
+
 async def read(session, background: BackgroundTasks, cid, through_seq):
     c, moved = await service.mark_read(session, cid, through_seq)
     if moved:
@@ -128,21 +137,21 @@ async def send(session, request: Request, cid, body):
 
 
 async def upload(session, file: UploadFile, kind: str, conversation_id: str | None = None):
-    if not settings.inbox_media_enabled:
-        raise HTTPException(409, "Attachments are not enabled")
     # The chat's own account, which is what will send it; without one, the number picked now.
     if conversation_id is not None:
         account = (await service.scoped_conversation(session, conversation_id)).account
-        if not channels.rules(account.channel).send_media:
-            raise HTTPException(409, "Files can't be sent on this channel yet")
     else:
         waba, number, _ = await active_scope(session)
         account = await ChannelRepository(session).whatsapp(waba, number) if waba and number else None
-    if account is None or kind not in LIMITS:
-        raise HTTPException(422, "Invalid sender or attachment kind")
-    account_id, waba, number = account.id, account.whatsapp.waba_id, account.external_id
+    if off := channels.files_off(account.channel if account else WHATSAPP):
+        raise HTTPException(409, off)
+    limits = INSTAGRAM_LIMITS if account and account.channel == INSTAGRAM else LIMITS
+    if account is None or kind not in limits:
+        raise HTTPException(422, "This kind of file can't be sent here")
+    # Set on WhatsApp's files only.
+    account_id, waba, number = account.id, account.whatsapp and account.whatsapp.waba_id, account.external_id if account.channel == WHATSAPP else None
     mime = (file.content_type or "").split(";", 1)[0].lower()
-    if mime not in MIMES[kind]:
+    if account.channel == WHATSAPP and mime not in MIMES[kind]:
         raise HTTPException(422, "Unsupported MIME type")
     objects, asset_id = LocalObjects(), str(uuid4())
     fd, temporary = tempfile.mkstemp(dir=objects.root)
@@ -151,16 +160,19 @@ async def upload(session, file: UploadFile, kind: str, conversation_id: str | No
         with os.fdopen(fd, "wb") as output:
             while chunk := await file.read(65536):
                 size += len(chunk)
-                if size > LIMITS[kind]:
+                if size > limits[kind]:
                     raise HTTPException(413, "Attachment exceeds the size limit")
                 digest.update(chunk)
                 output.write(chunk)
             output.flush()
             os.fsync(output.fileno())
-        validate_type(temporary, mime, kind, size)
-        if kind == "image":
-            validate_outgoing_image(temporary, mime)
-        await validate_codecs(temporary, kind)
+        if account.channel == INSTAGRAM:
+            mime = instagram_outgoing_type(header(temporary), kind)
+        else:
+            validate_type(temporary, mime, kind, size)
+            if kind == "image":
+                validate_outgoing_image(temporary, mime)
+            await validate_codecs(temporary, kind)
         objects.commit(temporary, asset_id)
         asset = MediaAsset(id=asset_id, account_id=account_id, waba_id=waba, phone_number_id=number,
             object_key=asset_id, mime=mime, kind=kind, filename=Path(file.filename or "attachment").name[:256],
@@ -178,6 +190,18 @@ async def download(session, asset_id: str):
     asset = await service.get_asset(session, asset_id)
     if not await service.visible_asset(session, asset):
         raise HTTPException(404, "Attachment not found")
+    return _file(asset)
+
+
+async def public_file(session, asset_id: str, expires: int, signature: str):
+    """A file Instagram is about to deliver: the signature stands in for signing in."""
+    asset = await service.get_asset(session, asset_id) if public_files.valid(asset_id, expires, signature) else None
+    if asset is None:
+        raise HTTPException(404, "Not found")
+    return _file(asset)
+
+
+def _file(asset):
     if asset.state == "EXPIRED":
         raise HTTPException(410, "Attachment has expired")
     if asset.state != "READY":

@@ -171,6 +171,35 @@ _INSTAGRAM_TYPES = (  # by the file's first bytes: the link's own claim isn't tr
     ("audio/aac", lambda h: h[:2] in (b"\xff\xf1", b"\xff\xf9")))
 
 
+# The most the upload route reads, whichever channel the file is for.
+UPLOAD_LIMITS = {kind: max(limit, INSTAGRAM_LIMITS.get(kind, 0)) for kind, limit in LIMITS.items()}
+
+_INSTAGRAM_SENDS = {
+    "image": ({"image/jpeg", "image/png", "image/gif"}, "Instagram takes JPEG, PNG or GIF images"),
+    "audio": ({"audio/aac", "audio/mp4", "audio/wav"}, "Instagram takes AAC, M4A or WAV audio"),
+    "video": ({"video/mp4", "video/quicktime", "video/webm", "video/ogg", "video/x-msvideo"}, "Instagram takes MP4, MOV, WebM, OGG or AVI videos"),
+    "document": ({"application/pdf"}, "Instagram takes PDF files only"),
+}
+
+
+def instagram_outgoing_type(head: bytes, kind: str) -> str:
+    """The file's type from its first bytes, if Instagram can send it as this kind."""
+    if head[4:8] == b"ftyp":
+        mime = "audio/mp4" if kind == "audio" else "video/quicktime" if head[8:12] == b"qt  " else "video/mp4"
+    elif head.startswith(b"OggS"):
+        mime = f"{kind}/ogg"
+    elif head.startswith(b"\x1aE\xdf\xa3"):
+        mime = "video/webm"
+    elif head.startswith(b"RIFF") and head[8:12] == b"AVI ":
+        mime = "video/x-msvideo"
+    else:
+        mime = next((mime for mime, matches in _INSTAGRAM_TYPES if matches(head)), None)
+    allowed, message = _INSTAGRAM_SENDS[kind]
+    if mime not in allowed:
+        raise ValueError(message)
+    return mime
+
+
 def instagram_type(head: bytes, kind: str) -> str:
     mime = next((mime for mime, matches in _INSTAGRAM_TYPES if matches(head)), None)
     if kind == "audio" and mime == "video/mp4":
