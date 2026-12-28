@@ -70,7 +70,7 @@ function CatalogPage() {
             <div className="op-flame flex flex-col gap-3 rounded-[22px] px-5 pt-5 pb-[18px]">
               <span className="text-base font-semibold">Products</span>
               <div className="op-display text-[50px] leading-none font-semibold tracking-[-0.04em]">{catalog ? (catalog.product_count ?? 0).toLocaleString() : <Skeleton className="my-[5px] h-10 w-24" />}</div>
-              <div className="text-[13px] text-[var(--op-peach)]">Ready to send in a chat</div>
+              <div className="text-[13px] text-[var(--op-peach)]">In your Meta catalog</div>
             </div>
             <div className={`${card} flex flex-col gap-3 px-5 pt-5 pb-[18px]`}>
               <span className="text-base font-semibold">Connected catalog</span>
