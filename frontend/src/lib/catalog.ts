@@ -33,3 +33,15 @@ export const sendJson = (method: string, body: unknown): RequestInit => ({
 
 export const findProducts = (q: string, after?: string | null) =>
   catalogApi<ProductPage>(`/products?${new URLSearchParams({ q, ...(after ? { after } : {}) })}`)
+
+export type Submitted = { handle: string; problems: string[] }
+
+/** Waits, up to a minute, for Meta to apply a change. Returns what it refused; null if it isn't done yet. */
+export async function applied({ handle, problems }: Submitted): Promise<string[] | null> {
+  for (let i = 0; i < 20; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 3000))
+    const now = await catalogApi<{ done: boolean; problems: string[] }>(`/progress?${new URLSearchParams({ handle })}`)
+    if (now.done) return [...new Set([...problems, ...now.problems])]
+  }
+  return null
+}

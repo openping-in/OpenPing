@@ -2,9 +2,10 @@ import { createFileRoute } from "@tanstack/react-router"
 import { useCallback, useEffect, useState } from "react"
 import { toast } from "sonner"
 
-import { PageHeader, Skeleton, card, outlineBtn, primaryBtn } from "@/components/op"
-import { type Catalog, type Product, catalogApi, findProducts, sendJson } from "@/lib/catalog"
+import { PageHeader, PlusDisc, Skeleton, card, outlineBtn, primaryBtn } from "@/components/op"
+import { type Catalog, type Product, type Submitted, applied, catalogApi, findProducts, sendJson } from "@/lib/catalog"
 import { Badge, field } from "../settings/-parts"
+import { ProductSheet } from "./-product-sheet"
 
 export const Route = createFileRoute("/dashboard/catalog/")({ component: CatalogPage })
 
@@ -12,17 +13,42 @@ function CatalogPage() {
   // undefined while loading, null when no catalog is connected.
   const [catalog, setCatalog] = useState<Catalog | null | undefined>()
   const [error, setError] = useState("")
+  const [open, setOpen] = useState<Product | "new" | null>(null)
+  const [version, setVersion] = useState(0)
+  // What the shop's first product uses.
+  const [currency, setCurrency] = useState("INR")
 
   const load = useCallback(() => {
     catalogApi<{ catalog: Catalog | null }>()
       .then((d) => { setCatalog(d.catalog); setError("") })
       .catch((e: Error) => setError(e.message))
   }, [])
-  useEffect(load, [load])
+  useEffect(load, [load, version])
+
+  // Meta applies a change a little after it takes it.
+  async function follow(sent: Submitted, done: string) {
+    const wait = toast.loading("Meta is updating your catalog…")
+    try {
+      const problems = await applied(sent)
+      if (problems === null) toast.info("Meta is still working on it. Reload this page in a few minutes.", { id: wait })
+      else if (problems.length) toast.error(problems.join(" "), { id: wait, duration: 15_000 })
+      else toast.success(done, { id: wait })
+    } catch (e) {
+      toast.error((e as Error).message, { id: wait })
+    }
+    setVersion((v) => v + 1)
+  }
 
   return (
     <div className="flex flex-1 flex-col gap-4 px-6 pt-[26px] pb-6">
-      <PageHeader title="Catalog" subtitle="The products you sell on WhatsApp. They live in your Meta catalog, so changes there show here too." />
+      <PageHeader title="Catalog" subtitle="The products you sell on WhatsApp. They live in your Meta catalog, so changes there show here too.">
+        {catalog && !error && (
+          <button type="button" className={primaryBtn} onClick={() => setOpen("new")}>
+            <PlusDisc />
+            Add product
+          </button>
+        )}
+      </PageHeader>
 
       {error ? (
         <section role="alert" className={`${card} flex flex-col items-start gap-3 p-5`}>
@@ -45,9 +71,10 @@ function CatalogPage() {
               <div className="text-[13px] text-[var(--op-muted)]">{catalog ? `ID ${catalog.id}` : "\u00a0"}</div>
             </div>
           </section>
-          {catalog && <Products />}
+          {catalog && <Products version={version} onOpen={setOpen} onCurrency={setCurrency} />}
         </>
       )}
+      {open && <ProductSheet product={open === "new" ? undefined : open} currency={currency} onSent={(sent, done) => void follow(sent, done)} onClose={() => setOpen(null)} />}
     </div>
   )
 }
@@ -99,7 +126,12 @@ function ConnectCatalog({ onConnected }: { onConnected: (catalog: Catalog | null
   )
 }
 
-function Products() {
+function Products({ version, onOpen, onCurrency }: {
+  // Goes up when the catalog changed.
+  version: number
+  onOpen: (product: Product) => void
+  onCurrency: (currency: string) => void
+}) {
   const [search, setSearch] = useState("")
   const [q, setQ] = useState("")
   // Kept with the search they answer, so an older answer never shows for newer text.
@@ -116,10 +148,10 @@ function Products() {
   useEffect(() => {
     let live = true
     findProducts(q)
-      .then((d) => { if (live) { setFound({ q, products: d.products, next: d.next_cursor }); setError("") } })
+      .then((d) => { if (live) { setFound({ q, products: d.products, next: d.next_cursor }); setError(""); if (d.products[0]?.currency) onCurrency(d.products[0].currency) } })
       .catch((e: Error) => live && setError(e.message))
     return () => { live = false }
-  }, [q])
+  }, [q, version, onCurrency])
 
   async function loadMore() {
     if (!found) return
@@ -146,7 +178,7 @@ function Products() {
       <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3.5">
         {loading
           ? Array.from({ length: 6 }, (_, i) => <Skeleton key={i} className="h-[250px] rounded-2xl" />)
-          : found?.products.map((p) => <ProductCard key={p.id} product={p} />)}
+          : found?.products.map((p) => <ProductCard key={p.id} product={p} onOpen={() => onOpen(p)} />)}
       </div>
       {!loading && !error && !found?.products.length && (
         <p className="m-0 py-8 text-center text-[13px] text-[var(--op-muted)]">{q ? "No products match that search." : "No products in this catalog yet."}</p>
@@ -158,9 +190,9 @@ function Products() {
   )
 }
 
-function ProductCard({ product: p }: { product: Product }) {
+function ProductCard({ product: p, onOpen }: { product: Product; onOpen: () => void }) {
   return (
-    <article className="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-[var(--op-line)] bg-[var(--op-card)] text-left">
+    <button type="button" onClick={onOpen} className="flex min-w-0 cursor-pointer flex-col overflow-hidden rounded-2xl border border-[var(--op-line)] bg-[var(--op-card)] p-0 text-left text-[var(--op-ink)] hover:border-[#E8A57E]">
       <span className="block aspect-square w-full bg-[var(--op-chip)]">
         {p.image_link && <img src={p.image_link} alt="" loading="lazy" referrerPolicy="no-referrer" className="size-full object-cover" />}
       </span>
@@ -173,6 +205,6 @@ function ProductCard({ product: p }: { product: Product }) {
             : p.availability === "out of stock" ? <Badge tone="neutral">Out of stock</Badge> : null}
         </span>
       </span>
-    </article>
+    </button>
   )
 }
