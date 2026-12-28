@@ -64,12 +64,12 @@ def _sent_at(message: dict) -> str | None:
 
 
 async def _answer_wait(session: AsyncSession, client, phone_number_id: str, message: dict) -> bool:
-    return await answer_wait(session, client, phone_number_id, str(message["from"]), reply_of(message))
+    return await answer_wait(session, client, phone_number_id, str(message["from"]), reply_of(message)) is not None
 
 
-async def answer_wait(session: AsyncSession, client, sender_id: str, person: str, reply: dict, since: datetime | None = None) -> bool:
+async def answer_wait(session: AsyncSession, client, sender_id: str, person: str, reply: dict, since: datetime | None = None) -> FlowWait | None:
     """Hands the reply to the run waiting on this contact: the run whose WhatsApp Flow it submits or
-    whose button it taps, else the newest. False if none is. Runs that waited before `since` are over."""
+    whose button it taps, else the newest. Returns its wait, or None. Runs that waited before `since` are over."""
     repo = FlowRepository(session)
     waits = [w for w in await repo.open_waits(sender_id, person, utcnow()) if since is None or w.created_at > since]
     # A Flow's submission carries its run's workflow ID as the flow token, and a template's quick
@@ -83,13 +83,13 @@ async def answer_wait(session: AsyncSession, client, sender_id: str, person: str
     for wait in sorted(waits, key=lambda w: not sent_it(w)):
         try:
             await client.get_workflow_handle(wait.workflow_id).signal(FlowRun.reply, reply)
-            return True
+            return wait
         except RPCError as error:
             if error.status != RPCStatusCode.NOT_FOUND:
                 raise
             # The run has ended without clearing its row (e.g. it was terminated).
             await repo.delete(wait)
-    return False
+    return None
 
 
 async def start_flows(session: AsyncSession, messages: list[tuple[str, dict]]) -> None:

@@ -139,7 +139,7 @@ async def save_starters(account_id: str, body: InstagramStarters, session: Async
     try:
         for name, rows in wanted.items():
             if rows:
-                await client.request("POST", "me/messenger_profile", json={**({"platform": "instagram"} if name == "ice_breakers" else {}), name: rows})
+                await client.request("POST", "me/messenger_profile", json={"platform": "instagram", name: rows})
             else:
                 await client.request("DELETE", "me/messenger_profile", json={"fields": [name]})
     except InstagramError as error:

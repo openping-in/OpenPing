@@ -868,11 +868,12 @@ IG_CARD_TEXT = 80
 IG_TITLE = 20
 
 
-def _ig_text(text: str, missing: str) -> list[str]:
+def _ig_text(text: str, missing: str, *, over_buttons: bool = False) -> list[str]:
     if not text.strip():
         return [missing]
     # A variable's value isn't known yet, so its name stands in for it.
-    too_long = [f"Instagram messages can be up to {IG_TEXT_BYTES} bytes"] if len(text.strip().encode()) > IG_TEXT_BYTES else []
+    # Text over buttons is counted in characters, and its field already stops at the limit.
+    too_long = [f"Instagram messages can be up to {IG_TEXT_BYTES} bytes"] if not over_buttons and len(text.strip().encode()) > IG_TEXT_BYTES else []
     return too_long + _unknown_variables(text)
 
 
@@ -881,7 +882,8 @@ class MatchProperties(NextStep):
 
     match: Literal["any", "keywords"] = "any"
     keywords: list[str] = []
-    match_mode: MatchMode = "contains"
+    # No patterns on Instagram: it matches in the webhook worker, which a slow one would hold up for everyone.
+    match_mode: Literal["exact", "contains", "starts"] = "contains"
     whole_words: bool = True
     ignore_case_accents: bool = True
     ignore_spaces_emoji: bool = True
@@ -1046,7 +1048,7 @@ class InstagramButtonsProperties(InstagramWaitingProperties):
         return [b.key for b in self.buttons if b.type == "reply"]
 
     def content_problems(self) -> list[str]:
-        out = _ig_text(self.text, "write the message")
+        out = _ig_text(self.text, "write the message", over_buttons=True)
         if not self.buttons:
             out.append("add at least one button")
         out += list(dict.fromkeys(p for b in self.buttons for p in b.problems()))
@@ -1121,7 +1123,7 @@ class OpenWhatsAppProperties(InstagramMessageProperties):
     link_contact: bool = True
 
     def content_problems(self) -> list[str]:
-        out = _ig_text(self.text, "write the message")
+        out = _ig_text(self.text, "write the message", over_buttons=True)
         if not self.button.strip():
             out.append("name the button")
         if not 7 <= len(re.sub(r"\D", "", self.phone)) <= 15:

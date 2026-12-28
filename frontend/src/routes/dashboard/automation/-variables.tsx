@@ -17,7 +17,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 
 import { SAVE_AS_MAX, VARIABLES, type Catalog, type FlowNode, type FlowProps, type Graph, type WaitingProps } from "./-flow"
-import type { Channel } from "./-instagram-steps"
+import { isOwnStep, waitingPorts, type Channel } from "./-instagram-steps"
 
 export type VariableItem = { token: string; label: string }
 /** One saved answer: the step that asks, and the parts of the reply later steps can use. */
@@ -102,7 +102,7 @@ export function variableScope(graph: Graph, node: FlowNode | null, catalog: Cata
   const savers = graph.nodes.filter((n) => {
     const p = n.properties as Partial<WaitingProps> & { code_source?: string }
     // A one-time password step keeps the code it generates (SendOtpProperties).
-    return ANSWER_PARTS[n.type] && (p.wait_for_reply || p.code_source === "generate") && p.save_as
+    return ANSWER_PARTS[n.type] && ((p.wait_for_reply && (!isOwnStep(n.type) || waitingPorts(n).includes("timeout"))) || p.code_source === "generate") && p.save_as
   })
   const saved = [...new Set(savers.map((n) => (n.properties as WaitingProps).save_as))].sort()
   if (!node) return { answers: [], saved, instagram }

@@ -174,6 +174,7 @@ const SOURCES: [Source, string][] = [
 function KeywordPanel({ props, onChange, channel }: { props: KeywordProps; onChange: (p: KeywordProps) => void; channel: Channel }) {
   // Instagram has no list messages, and a caption arrives as text.
   const sources = channel === "instagram" ? SOURCES.filter(([id]) => id === "text" || id === "button_reply") : SOURCES
+  const modes = channel === "instagram" ? MODES.filter(([id]) => id !== "regex") : MODES
   const [draft, setDraft] = useState("")
   const set = (patch: Partial<KeywordProps>) => onChange({ ...props, ...patch })
 
@@ -227,8 +228,8 @@ function KeywordPanel({ props, onChange, channel }: { props: KeywordProps; onCha
 
       <div className="flex flex-col gap-2">
         <span className={label}>Match when the message</span>
-        <div role="radiogroup" aria-label="Match mode" className="grid grid-cols-4 rounded-full bg-[var(--op-field)] p-[3px] shadow-[inset_0_1px_2px_rgba(20,20,20,0.06)]">
-          {MODES.map(([id, text]) => {
+        <div role="radiogroup" aria-label="Match mode" className="grid auto-cols-fr grid-flow-col rounded-full bg-[var(--op-field)] p-[3px] shadow-[inset_0_1px_2px_rgba(20,20,20,0.06)]">
+          {modes.map(([id, text]) => {
             const on = props.match_mode === id
             return (
               <button

@@ -69,11 +69,13 @@ export function OwnStepPanel({ node, entry, accounts, accountId, media, onMedia,
   const kind = MEDIA_NODES[node.type]
   // A handoff's "pause" is how long flows stay out, not a wait before the next step.
   const plain = !trigger && !entry.waits && node.type !== "ig_handoff" && "pause" in p
+  const mixed = !accountId && accounts.filter((a) => a.channel === "instagram").length > 1 && (node.type === "ig_post" || p.where === "chosen")
   return (
     <>
       <Heading kicker={trigger ? "Trigger · Instagram" : entry.group === "logic" ? "Logic" : "Instagram"} title={entry.label} icon={ICONS[node.type]} hero={trigger} session={!trigger} onDelete={trigger ? undefined : onDelete} />
       <p className="m-0 text-[13px] leading-snug text-[var(--op-muted)]">{ABOUT[node.type] ?? `${OWN_HINTS[node.type]}.`}</p>
       {problem && <Note warn>{problem}</Note>}
+      {mixed && <Note warn>A post belongs to one account, but this flow runs on all of them. Choose the post’s account next to the flow’s name.</Note>}
 
       {node.type === "ig_comment_trigger" && <CommentTrigger props={p as CommentTriggerProps} set={set} account={postsAccount(accounts, accountId)} />}
       {node.type === "ig_story_reply_trigger" && <Match props={p as MatchProps} set={set} any="Any reply" anyHint="Including a quick emoji they send as a message." />}
@@ -117,8 +119,8 @@ const ABOUT: Record<string, string> = {
 }
 const FILES: Record<string, string> = {
   ig_image: "Instagram takes JPEG and PNG up to 8 MB.",
-  ig_video: "Instagram takes MP4 up to 25 MB.",
-  ig_audio: "Instagram takes AAC and M4A up to 25 MB, not MP3.",
+  ig_video: "Instagram takes MP4. Up to 16 MB here.",
+  ig_audio: "Instagram takes AAC and M4A, not MP3. Up to 16 MB here.",
   ig_document: "Instagram takes PDF files only, up to 25 MB.",
 }
 
@@ -248,7 +250,7 @@ function Message({ value, set, name = "Message", max = IG_TEXT_BYTES, help }: { 
   return (
     <>
       <Text name={name} value={value} max={max} req area rows={5} chips onChange={(text) => set({ text })} help={help} />
-      {used > IG_TEXT_BYTES && <Note warn>Too long: emoji and non-English letters take more room. {used.toLocaleString("en-US")} of {IG_TEXT_BYTES.toLocaleString("en-US")} bytes used.</Note>}
+      {max === IG_TEXT_BYTES && used > IG_TEXT_BYTES && <Note warn>Too long: emoji and non-English letters take more room. {used.toLocaleString("en-US")} of {IG_TEXT_BYTES.toLocaleString("en-US")} bytes used.</Note>}
     </>
   )
 }

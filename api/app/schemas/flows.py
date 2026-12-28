@@ -89,6 +89,8 @@ class FlowGraph(SQLModel):
         if not any(edge.source == trigger.id for edge in self.edges):
             out.append({"node_id": trigger.id, "message": "Connect the trigger to a step", "text": "Connect the trigger to a step"})
         if channel == INSTAGRAM:
+            if trigger.type == "keyword_trigger" and trigger.properties.get("match_mode") == "regex":
+                add(trigger, "patterns (Regex) can't be used on Instagram; choose another way to match")
             for node, message in self._comment_problems(trigger):
                 add(node, message)
         return out
@@ -121,7 +123,7 @@ class FlowGraph(SQLModel):
     def saved_answers(self) -> set[str]:
         """Names steps in this flow save their answers under ({{vars.<name>}})."""
         return {n.properties["save_as"] for n in self.nodes if n.properties.get("save_as") and (
-            n.properties.get("wait_for_reply") or n.properties.get("code_source") == "generate")}
+            n.properties.get("wait_for_reply") and "timeout" in NODE_CATALOG[n.type].ports(n.properties) or n.properties.get("code_source") == "generate")}
 
 
 class FlowWorkflowCreate(SQLModel):

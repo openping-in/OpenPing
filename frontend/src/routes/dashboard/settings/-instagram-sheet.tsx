@@ -96,7 +96,7 @@ export function InstagramSheet({ accounts, readOnly = false, onClose, onChanged 
           <h3 className="m-0 text-sm font-semibold">{accounts.length ? "Connect another, or replace a token" : "Connect an account"}</h3>
           <p className="m-0 text-xs leading-normal text-[var(--op-muted)]">In your Meta app, open Instagram → API setup with Instagram login. Add your professional account there and generate its token.</p>
           <p className="m-0 text-xs leading-normal text-[var(--op-muted)]">
-            For flows that answer comments, the app also needs the <code>instagram_business_manage_comments</code> permission before you generate the token, and the webhook fields <code>comments</code> and <code>messaging_referral</code>. Comments reach apps in Live mode only.
+            For flows, the app also needs the <code>instagram_business_manage_comments</code> permission before you generate the token, and the webhook fields <code>comments</code>, <code>messaging_referral</code> and <code>message_echoes</code>. The last one tells flows to stop when your team replies in the Instagram app. Comments reach apps in Live mode only.
           </p>
           <Field label="Access token" hint="From “Generate access tokens”. It is renewed for you.">
             <input type="password" value={token} onChange={(e) => setToken(e.target.value.slice(0, 1000))} placeholder="IGAA…" autoComplete="off" spellCheck={false} className={input} />
@@ -108,7 +108,7 @@ export function InstagramSheet({ accounts, readOnly = false, onClose, onChanged 
       )}
       {noComments && (
         <p role="alert" className="m-0 rounded-2xl bg-[var(--op-warn-bg)] px-4 py-3 text-[13px] leading-normal text-[var(--op-warn)]">
-          @{noComments} is connected for messages, but Meta didn’t allow comments. Add the instagram_business_manage_comments permission in your Meta app, generate a new token and connect again.
+          @{noComments} is connected for messages, but Meta didn’t allow comments, and may not report replies your team types in the Instagram app. Add the instagram_business_manage_comments permission in your Meta app, generate a new token and connect again.
         </p>
       )}
       {error && <p role="alert" className="m-0 rounded-2xl bg-[var(--op-bad-bg)] px-4 py-3 text-[13px] text-[var(--op-bad)]">{error}</p>}

@@ -7,7 +7,7 @@ from app.models.flows import FlowMedia, FlowWorkflow
 from app.plugins import hooks
 from app import channels
 from app.models.channels import INSTAGRAM
-from app.utils.inbox_media import INSTAGRAM_SENDS
+from app.utils.inbox_media import INSTAGRAM_LIMITS, INSTAGRAM_SENDS
 from app.utils.node_catalog import NODE_CATALOG
 from app.repositories.channels import ChannelRepository
 from app.repositories.flows import FlowRepository
@@ -40,6 +40,8 @@ class FlowService:
                     text = "Voice messages need an OGG (Opus) file"
                 elif channel == INSTAGRAM and media.mime not in INSTAGRAM_SENDS[kind][0]:
                     text = INSTAGRAM_SENDS[kind][1]
+                elif channel == INSTAGRAM and media.size > INSTAGRAM_LIMITS[kind]:
+                    text = f"Instagram takes files up to {INSTAGRAM_LIMITS[kind] // 1024**2} MB here"
                 elif channel == INSTAGRAM and (off := channels.files_off(INSTAGRAM)):
                     text = off
                 else:

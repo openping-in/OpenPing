@@ -1,14 +1,18 @@
 """Instagram DMs: what a webhook brings, and what a reply sends."""
 
 import logging
+from contextlib import nullcontext
 from datetime import datetime, timezone
 
 from instagram_sdk import Instagram, InstagramError
 from instagram_sdk.client import WEBHOOK_FIELDS
+from sqlmodel import select
 
+from app.core.settings import settings
 from app.models.channels import INSTAGRAM, ChannelAccount, InstagramConnection
 from app.models.contacts import Contact
 from app.models.inbox import Message
+from app.plugins import hooks
 from app.repositories.channels import ChannelRepository
 from app.repositories.inbox import InboxRepository
 from app.services import inbox
@@ -57,7 +61,8 @@ def events(payload) -> list[tuple[str, dict]]:
     for entry in (e for e in payload["entry"] if isinstance(e, dict)):
         owner = str(entry.get("id", ""))
         out += [(owner, e) for e in (entry.get("messaging") if isinstance(entry.get("messaging"), list) else []) if isinstance(e, dict)]
-        out += [(owner, {"comment": c["value"]}) for c in (entry.get("changes") if isinstance(entry.get("changes"), list) else [])
+        # Meta's docs show a comment in `changes`, and for Instagram Login on the entry itself.
+        out += [(owner, {"comment": c["value"]}) for c in [*(entry.get("changes") if isinstance(entry.get("changes"), list) else []), entry]
                 if isinstance(c, dict) and c.get("field") == "comments" and isinstance(c.get("value"), dict)]
     return out
 
@@ -70,7 +75,7 @@ async def subscribe(client: Instagram) -> bool:
             await client.subscribe(core)
             break
         except InstagramError as error:
-            if error.status_code != 400 or error.token_expired or core == WEBHOOK_FIELDS[-1]:
+            if error.status_code not in (400, 403) or error.token_expired or core == WEBHOOK_FIELDS[-1]:
                 raise
     # Each call names the whole list again, as Meta doesn't say whether it adds to the last one.
     for more in ("messaging_referral,comments", "messaging_referrals,comments", "comments", "messaging_referral"):
@@ -79,7 +84,7 @@ async def subscribe(client: Instagram) -> bool:
             return "comments" in more
         except InstagramError as error:
             logger.warning("Instagram webhook fields %s not accepted: %s", more, error.message)
-            if error.status_code != 400:
+            if error.status_code not in (400, 403):
                 break
     return False
 
@@ -153,7 +158,11 @@ async def handle(session, account: ChannelAccount, event: dict, received_at: dat
     elif isinstance(event.get("referral"), dict) and sender and sender != account.external_id:
         # They opened the chat from a link, which allows a reply for 24 hours as writing does.
         chat, at = await conversation(session, account, sender), _when(event, received_at)
-        if chat and at:
+        if chat is None:
+            # Meta knows the chat, but it is from before this account was connected here.
+            await _meet(session, account, sender)
+            chat = await conversation(session, account, sender)
+        if at:
             chat = await InboxRepository(session).lock_conversation(chat.id, reload=True)
             if chat.last_inbound_at is None or at > chat.last_inbound_at:
                 chat.last_inbound_at = at
@@ -193,8 +202,9 @@ async def _received(session, account, person, mid, message, sent_at, received_at
     if await repo.find_message(account.id, mid):
         return
     chat = await conversation(session, account, person)
-    # Someone we only know from a comment has no profile we may read until they write.
-    name = chat.profile_name if chat and chat.last_inbound_at else await _meet(session, account, person)
+    # Someone we only know from a comment or a link has no profile we may read until they write.
+    known = chat and chat.last_inbound_at and chat.profile_name != NO_NAME
+    name = chat.profile_name if known else await _meet(session, account, person)
     for i, (_, content, file) in enumerate(_parts(message)):
         await inbox.receive(session, account, address=person, provider_message_id=mid if i == 0 else f"{mid}#{i}", content=content,
                             received_at=received_at, provider_at=sent_at, profile_name=name, media=file)
@@ -213,12 +223,12 @@ async def _meet(session, account, person) -> str:
     username = str(known.get("username") or "") or None
     name = str(known.get("name") or username or NO_NAME)
     chat = await _start(session, account, person, name, username)
-    if known.get("name") and chat.profile_name == username:
-        chat.profile_name = storable(name)[:256]
+    if name != NO_NAME and chat.profile_name in (username, NO_NAME):
+        before, chat.profile_name = chat.profile_name, storable(name)[:256]
         session.add(chat)
         contact = await session.get(Contact, chat.contact_id) if chat.contact_id else None
-        if contact and contact.name == username:
-            contact.name = storable(name)
+        if contact and contact.name == before:
+            contact.name, contact.instagram_username = storable(name), contact.instagram_username or username
             session.add(contact)
         await session.flush()
     return name
@@ -236,6 +246,14 @@ async def _start(session, account, person, name, username):
         session.add(theirs)
         await session.flush()
     return chat
+
+
+async def runs_flows(session, account) -> bool:
+    """Whether flows may run on this account now. Asked again before each step, as a run can wait for days."""
+    if not settings.instagram_enabled or account is None or account.status != "active":
+        return False
+    with await hooks.instagram_scope(session, account.org_id) if hooks.instagram_scope is not None else nullcontext():
+        return (await session.exec(select(InstagramConnection.account_id).where(InstagramConnection.account_id == account.id))).first() is not None
 
 
 async def commenter(session, account, person, username):

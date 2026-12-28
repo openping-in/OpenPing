@@ -31,7 +31,7 @@ from app.models.templates import utcnow
 from app.plugins import hooks
 from app.services import contact_links, instagram_flows
 from app.temporal.activities.flow_waits import clear_wait, last_inbound, register_wait
-from app.temporal.activities.instagram_steps import ACTIVITIES, InstagramStepInput, send_instagram_step
+from app.temporal.activities.instagram_steps import ACTIVITIES, InstagramStepInput, follows_us, hand_to_team, reply_to_comment, send_instagram_step
 from app.temporal.client import FLOW_TASK_QUEUE
 from app.temporal.workflows.flow_workflow import FlowWorkflow
 from app.workers import inbox_sender as sender
@@ -128,10 +128,10 @@ async def run():
         async def temporal():
             return env.client
 
-        async def idle():
-            """No run is left going, so nothing more is sent."""
+        async def idle(flow_id=""):
+            """No run (of this flow) is left going, so nothing more is sent."""
             for _ in range(100):
-                if not [w async for w in env.client.list_workflows("ExecutionStatus = 'Running'")]:
+                if not [w async for w in env.client.list_workflows("ExecutionStatus = 'Running'") if w.id.startswith(f"flow-{flow_id}")]:
                     return
                 await asyncio.sleep(0.1)
             raise AssertionError("a run is still going")
@@ -304,11 +304,14 @@ async def run():
             await deliver(webhook(said("o3", "12345", "701"), said("o4", "12345", "702")))
             check("the waiting flow doesn't answer over them", await until(1, 1) == [])
             late = InstagramStepInput(account["id"], "701", "ig_text", {"text": "Still there?"}, started_at=(stopped.flows_stopped_at - timedelta(minutes=1)).isoformat())
-            try:
-                await ActivityEnvironment().run(send_instagram_step, late)
-                raise AssertionError("sent after the team took over")
-            except ApplicationError as error:
-                check("nor does it once it stops waiting", error.type == "Stopped" and out() == [])
+            late.comment_id, late.properties = "c0", {"text": "Still there?", "texts": ["Still there?"], "pause": "7d"}
+            for step in (send_instagram_step, reply_to_comment, follows_us, hand_to_team):
+                try:
+                    await ActivityEnvironment().run(step, late)
+                    raise AssertionError(f"{step.__name__} ran after the team took over")
+                except ApplicationError as error:
+                    check(f"nor does it once it stops waiting ({step.__name__})", error.type == "Stopped" and out() == []
+                          and (await chat("701")).flows_paused_until == stopped.flows_paused_until)
             await deliver(webhook(said("o5", "order", "703")))
             await until(1)
             flow_chat = await chat("703")
@@ -319,6 +322,41 @@ async def run():
             check("so it goes on", (await until(2))[-1] == ("703", {"text": "Thanks"}))
             await off(ask)
 
+            # -- a comment while the team has the chat, and several from one person
+            again = await live("Again", graph(node("t", "ig_comment_trigger"), node("dm", "ig_private_reply", text="Reply YES"),
+                                              node("a", "ig_text", text="Details"), edges=[("t", "out", "dm"), ("dm", "answered", "a")]))
+            nothing = await live("Nothing", graph(node("t", "ig_default_trigger", every="message"), node("m", "ig_text", text="Default"), edges=[("t", "out", "m")]))
+            check("the team still has this chat", (await chat("701")).flows_paused_until > utcnow())
+            calls.clear()
+            for n in range(3):
+                await deliver(webhook(comments=[comment(f"r{n}", "price", "701")]))
+                await until(n + 1)
+            await deliver(webhook(said("y1", "YES", "701")))
+            check("their answer to a comment's DM goes on, though the team has the chat", (await until(4))[3:] == [("701", {"text": "Details"})])
+            await idle(again)
+            await deliver(webhook(said("y2", "thanks", "701")))
+            check("and only once: the other two comments' flows are over", len(await until(5, 1)) == 4)
+
+            calls.clear()
+            await deliver(webhook(comments=[comment("ad1", "price", "704")]))
+            await until(1)
+            await deliver(webhook(said("ad2", "YES", "704", referral={"source": "ADS", "ad_id": "9"})))
+            check("an answer that comes with an ad no flow takes is still an answer", (await until(2))[1:] == [("704", {"text": "Details"})])
+            await idle(again)
+
+            real = instagram_flows.matching
+
+            async def broken(flows, event):
+                if event["from"] == "705":
+                    raise RuntimeError("broken flow")
+                return await real(flows, event)
+            calls.clear()
+            with patch.object(instagram_flows, "matching", broken):
+                await deliver(webhook(said("b1", "hi", "705"), said("b2", "hi", "706")))
+                check("one event's failure doesn't stop the others", await until(1) == [("706", {"text": "Default"})])
+            await off(again)
+            await off(nothing)
+
             # -- links, ads and stories
             await live("Link", graph(node("t", "ig_ref_trigger", refs=["diwali"]), node("m", "ig_text", text="Here's the sale"), edges=[("t", "out", "m")]))
             await live("Mention", graph(node("t", "ig_story_mention_trigger"), node("m", "ig_text", text="Thanks for the mention"), edges=[("t", "out", "m")]))
@@ -328,8 +366,15 @@ async def run():
             calls.clear()
             await deliver(webhook(event("703", referral={"ref": "diwali", "source": "SHORTLINK", "type": "OPEN_THREAD"})))
             check("opening our link starts its flow, and the 24 hours again", await until(1) == [("703", {"text": "Here's the sale"})])
+            answers["802"] = InstagramError(403, {"error": {"message": "No consent yet"}})
+            await deliver(webhook(event("802", referral={"ref": "diwali", "source": "SHORTLINKS", "type": "OPEN_THREAD"})))
+            check("also for someone from before the account was connected", (await until(2))[-1] == ("802", {"text": "Here's the sale"}))
+            answers["802"] = {"name": "Zoya", "username": "zoya"}
+            await deliver(webhook(said("z1", "hi", "802")))
+            check("whose name shows once they write", (await chat("802")).profile_name == "Zoya")
+            calls.clear()
             await deliver(webhook(event("801", message={"mid": "s1", "attachments": [{"type": "story_mention", "payload": {"url": "https://x.test/s"}}]})))
-            check("a story mention is thanked", (await until(2))[-1] == ("801", {"text": "Thanks for the mention"}))
+            check("a story mention is thanked", (await until(1))[-1] == ("801", {"text": "Thanks for the mention"}))
 
             # -- the questions and menu in a chat
             calls.clear()
@@ -338,7 +383,7 @@ async def run():
             sent = [o["json"] for m, p, o in calls if p == "me/messenger_profile" and m == "POST"]
             check("starter questions and the menu are saved at Meta", saved.status_code == 200 and sent == [
                 {"platform": "instagram", "ice_breakers": [{"call_to_actions": [{"question": "What are your prices?", "payload": "What are your prices?"}]}]},
-                {"persistent_menu": [{"locale": "default", "call_to_actions": [
+                {"platform": "instagram", "persistent_menu": [{"locale": "default", "call_to_actions": [
                     {"type": "web_url", "title": "Shop", "url": "https://shop.example.com"}, {"type": "postback", "title": "Talk to us", "payload": "Talk to us"}]}]}])
             answers["me/messenger_profile"] = {"data": [sent[0]]}
             read = (await client.get(f"/instagram/accounts/{account['id']}/starters")).json()

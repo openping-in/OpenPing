@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 from pydantic import ValidationError
 
+from app.channels.instagram import events as webhook_events
 from app.channels.instagram import flow_event
 from app.models.flows import FlowWorkflow
 from app.schemas.flows import FlowGraph
@@ -56,6 +57,10 @@ def events():
     # Our own comments never start a flow, or a public reply would answer itself forever.
     assert flow_event(US, comment("hi", who=US.external_id)) is None and flow_event(US, comment("hi", who="77", username="Shop")) is None
     assert flow_event(US, comment("hi", who="")) is None
+    # Meta's docs show a comment both ways: in `changes`, and on the entry itself.
+    value = comment("hi")["comment"]
+    for entry in ({"changes": [{"field": "comments", "value": value}]}, {"field": "comments", "value": value}):
+        assert webhook_events({"object": "instagram", "entry": [{"id": US.external_id, **entry}]}) == [(US.external_id, {"comment": value})]
     # The other name Meta's docs use for a comment's ID, and an ad's copy of a post.
     ad = flow_event(US, {"comment": {"comment_id": "c2", "from": {"id": "9001"}, "media": {"id": "ad-copy", "original_media_id": "p1"}, "parent_id": "c1"}})
     assert (ad["id"], ad["posts"], ad["reply"]) == ("c2", ["ad-copy", "p1"], True)
@@ -145,6 +150,13 @@ def going_live():
     def problems(type_, **properties):
         return NODE_CATALOG[type_].properties.model_validate(properties).problems()
     assert problems("ig_text", text="न" * 334) and not problems("ig_text", text="न" * 333)  # bytes, not characters
+    # Text over buttons is counted in characters.
+    assert not problems("ig_buttons", text="न" * 640) and not problems("ig_whatsapp", text="न" * 640, phone="+91 98000 00000", message="hi")
+    # A pattern would run in the webhook worker, for every organization.
+    assert "Patterns (Regex) can't be used on Instagram; choose another way to match" in {
+        t for _, t in texts(graph(node("t", "keyword_trigger", keywords=["price("], match_mode="regex"), more, edges=[("t", "out", "more")]))}
+    links = node("b", "ig_buttons", text="x", save_as="pick", buttons=[{"key": "a", "type": "link", "title": "Go", "url": "https://x.test"}])
+    assert graph(start, links).saved_answers() == set()  # nothing to tap, so nothing is saved
     assert problems("ig_text", text="{{nope}}") and problems("ig_text")
     assert problems("ig_comment_trigger", where="chosen") and problems("ig_comment_trigger", match="keywords")
     assert problems("ig_ref_trigger") and problems("ig_ref_trigger", refs=["a b"]) and not problems("ig_ref_trigger", refs=["a-b_c=1"])

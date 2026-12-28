@@ -118,7 +118,7 @@ async def upload(owner_id: str, kind: str, file: UploadFile, service) -> dict:
             while chunk := await file.read(65536):
                 size += len(chunk)
                 if size > limit:
-                    raise HTTPException(413, "The file is bigger than WhatsApp allows for this type")
+                    raise HTTPException(413, "The file is too big for this type")
                 output.write(chunk)
             output.flush()
             os.fsync(output.fileno())

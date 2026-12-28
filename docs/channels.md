@@ -43,12 +43,13 @@ Off by default. Set `INSTAGRAM_ENABLED=true`.
 1. Use an Instagram Business or Creator account. In the Instagram app, allow access to messages for connected
    tools (Settings → Messages and story replies → Message controls).
 2. In your Meta app, add Instagram and open **API setup with Instagram login**. Add the account and generate
-   its token, with `instagram_business_basic`, `instagram_business_manage_messages` and, for flows that answer
-   comments, `instagram_business_manage_comments`.
+   its token, with `instagram_business_basic`, `instagram_business_manage_messages` and, for flows,
+   `instagram_business_manage_comments`. Meta asks for that last one to report comments, and also replies your
+   team types in the Instagram app, which stop a chat's flows.
 3. In OpenPing, open **Settings → Instagram** and paste the token and the Instagram app secret.
 4. Paste the webhook URL and verify token shown there into the same Meta page, and subscribe to `messages`,
-   `messaging_postbacks`, `messaging_seen`, `message_reactions`, `messaging_referral` (links and ads) and
-   `comments`. The URL must be public HTTPS (`PUBLIC_API_URL`).
+   `messaging_postbacks`, `messaging_seen`, `message_reactions`, `messaging_referral` (links and ads),
+   `comments` and `message_echoes` (replies typed in the Instagram app). The URL must be public HTTPS (`PUBLIC_API_URL`).
 
 An account connected before flows could answer comments needs a new token with the comments permission: paste it in
 the same place. Until then its flows still answer messages.

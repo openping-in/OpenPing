@@ -18,7 +18,6 @@ from temporalio.exceptions import ApplicationError
 from app import channels
 from app.channels import instagram
 from app.core import inbox_pending as pending
-from app.core.settings import settings
 from app.models.channels import INSTAGRAM, ChannelAccount, InstagramConnection
 from app.models.inbox import MediaAsset, Message
 from app.models.templates import utcnow
@@ -33,7 +32,7 @@ from app.utils.flow_messages import ContactInfo, render
 from app.utils.inbox_media import LocalObjects
 from app.utils.inbox_status import storable
 from app.utils.instagram_messages import build
-from app.utils.node_catalog import HANDOFF_PAUSES
+from app.utils.node_catalog import HANDOFF_PAUSES, IG_BUTTON_TEXT
 
 
 # No access token here: activity inputs are stored in plain text in Temporal's history and UI.
@@ -63,10 +62,14 @@ def _refused(message: str, kind: str = "Refused") -> ApplicationError:
 
 async def _connected(session: AsyncSession, account_id: str) -> tuple[ChannelAccount, str]:
     account = await ChannelRepository(session).get(account_id)
-    connection = await session.get(InstagramConnection, account_id)
-    if not settings.instagram_enabled or account is None or account.status != "active" or connection is None:
+    if not await instagram.runs_flows(session, account):
         raise _refused("Reconnect this Instagram account to send")
-    return account, connection.access_token
+    return account, (await session.get(InstagramConnection, account_id)).access_token
+
+
+def _still_ours(conversation, data: InstagramStepInput) -> None:
+    if conversation and conversation.flows_stopped_at and data.started_at and conversation.flows_stopped_at > datetime.fromisoformat(data.started_at):
+        raise _refused("Someone on the team took this chat over", "Stopped")
 
 
 async def _assets(session: AsyncSession, account: ChannelAccount, message_id: str, node: dict) -> dict[str, str]:
@@ -109,9 +112,7 @@ async def send_instagram_step(data: InstagramStepInput) -> None:
             conversation = await instagram.conversation(session, account, data.person)
         if conversation:
             conversation = await repo.lock_conversation(conversation.id, reload=True)
-        if conversation and conversation.flows_stopped_at and data.started_at \
-                and conversation.flows_stopped_at > datetime.fromisoformat(data.started_at):
-            raise _refused("Someone on the team took this chat over", "Stopped")
+        _still_ours(conversation, data)
         window = channels.rules(INSTAGRAM).reply_window
         if not private and (conversation is None or conversation.last_inbound_at is None or conversation.last_inbound_at <= utcnow() - window):
             raise _refused("The 24-hour reply window is closed", "WindowClosed")
@@ -122,7 +123,8 @@ async def send_instagram_step(data: InstagramStepInput) -> None:
         body = message.get("text")
         if body is not None and not body:
             raise _refused("The message is empty once its variables are filled in", "Empty")
-        if len((body or "").encode()) > channels.rules(INSTAGRAM).text_limit:
+        above_buttons = message.get("attachment", {}).get("payload", {}).get("text") or ""
+        if len((body or "").encode()) > channels.rules(INSTAGRAM).text_limit or len(above_buttons) > IG_BUTTON_TEXT:
             raise _refused("The message is longer than Instagram allows once its variables are filled in", "TooLong")
         payload = {"recipient": {"comment_id": data.comment_id} if private else {"id": data.person},
                    "message": await with_links(session, message)}
@@ -166,6 +168,7 @@ async def reply_to_comment(data: InstagramStepInput) -> None:
     """A public answer under the comment. Not retried: nothing records whether it arrived."""
     async with AsyncSession(_engine()) as session:
         account, token = await _connected(session, data.account_id)
+        _still_ours(await instagram.conversation(session, account, data.person), data)
         external_id = account.external_id
     contact = ContactInfo(phone="", name=data.contact_name, variables=data.variables)
     texts = [t for text in data.properties["texts"] if (t := render(text, contact))]
@@ -181,7 +184,8 @@ async def reply_to_comment(data: InstagramStepInput) -> None:
 @activity.defn
 async def follows_us(data: InstagramStepInput) -> bool:
     async with AsyncSession(_engine()) as session:
-        _, token = await _connected(session, data.account_id)
+        account, token = await _connected(session, data.account_id)
+        _still_ours(await instagram.conversation(session, account, data.person), data)
     try:
         profile = await Instagram(token).get_profile(data.person, fields="is_user_follow_business", timeout=15)
     except InstagramError as error:
@@ -199,6 +203,7 @@ async def hand_to_team(data: InstagramStepInput) -> None:
         if conversation is None:
             return
         conversation = await InboxRepository(session).lock_conversation(conversation.id, reload=True)
+        _still_ours(conversation, data)
         stop_flows(conversation, timedelta(seconds=HANDOFF_PAUSES[data.properties["pause"]]))
         await changed(session, conversation)
         await session.commit()
