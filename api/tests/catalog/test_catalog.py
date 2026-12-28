@@ -1,13 +1,20 @@
 """The catalog service against a stand-in for Meta. Offline: python -m tests.catalog.test_catalog"""
 
 import asyncio
+import io
+import tempfile
 from unittest.mock import AsyncMock, patch
 
-from fastapi import HTTPException
+import httpx
+from fastapi import HTTPException, UploadFile
+from PIL import Image
+from pydantic import ValidationError
 
 from app.core import whatsapp_client as whatsapp
 from app.core import whatsapp_connection as connections
+from app.core.settings import settings
 from app.models.whatsapp import WhatsAppConnection
+from app.schemas.catalog import ProductBody
 from app.services import catalog
 
 ACCOUNT = WhatsAppConnection(access_token="t", waba_id="w", phone_number_id="n", app_secret="s", webhook_verify_token="v")
@@ -69,8 +76,75 @@ async def reading():
     assert "catalog_management" in await refused(Meta(products=denied), catalog.products(None), 403)
 
 
+def product(**changes):
+    return ProductBody(**{"name": " Shoe ", "description": "Red", "price": "1499.50", "currency": "INR",
+                          "image_link": "https://x.test/s.jpg", "link": "https://x.test/shoe", **changes})
+
+
+async def writing():
+    meta = Meta(items_batch={"handles": ["h1"], "validation_status": []})
+    assert await with_meta(meta, catalog.save(None, [product(), product(id="a/1", price="1E+3", brand="Bata")])) == {"handle": "h1", "problems": []}
+    body = meta.calls[-1][2]["json"]
+    new, old = (r["data"] for r in body["requests"])
+    assert body["item_type"] == "PRODUCT_ITEM" and {r["method"] for r in body["requests"]} == {"UPDATE"}
+    assert new["id"] and new["title"] == "Shoe" and new["price"] == "1499.50 INR" and new["image"] == [{"url": "https://x.test/s.jpg"}], new
+    assert new["brand"] == "Shop", "Meta requires a brand, so the catalog's name stands in"
+    assert (old["id"], old["price"], old["brand"]) == ("a/1", "1000 INR", "Bata"), old
+
+    await with_meta(meta, catalog.delete(None, "a/1"))
+    assert meta.calls[-1][2]["json"]["requests"] == [{"method": "DELETE", "data": {"id": "a/1"}}]
+
+    turned_down = Meta(items_batch={"handles": [], "validation_status": [{"retailer_id": "a", "errors": [{"message": "Bad link"}]}]})
+    assert await refused(turned_down, catalog.save(None, [product()]), 422) == "Bad link"
+
+    def status(**batch):
+        return Meta(check_batch_request_status={"data": [{"handle": "h1", **batch}]})
+    assert await with_meta(status(status="in_progress"), catalog.progress(None, "h1")) == {"done": False, "problems": []}
+    done = await with_meta(status(status="finished", errors=[{"line": 1, "message": "No image"}], errors_total_count=1), catalog.progress(None, "h1"))
+    assert done == {"done": True, "problems": ["No image"]}
+
+    for wrong in ({"price": "0"}, {"price": "free"}, {"currency": "rupees"}, {"link": "javascript:alert(1)"}, {"name": "  "}):
+        try:
+            product(**wrong)
+        except ValidationError:
+            continue
+        raise AssertionError(f"accepted {wrong}")
+
+
+async def photos():
+    def photo(data):
+        return UploadFile(io.BytesIO(data), filename="shoe.webp")
+    webp = io.BytesIO()
+    Image.new("RGB", (600, 600), "red").save(webp, "WEBP")
+    with tempfile.TemporaryDirectory() as folder, patch.object(settings, "flow_media_dir", folder), \
+         patch.object(settings, "public_api_url", "https://shop.test/api"):
+        saved = (await catalog.save_image(photo(webp.getvalue()), "http://ignored"))["image_link"]
+        assert saved.startswith("https://shop.test/api/catalog/images/"), saved
+        assert len(list(catalog.CatalogImages().root.iterdir())) == 1, "no temporary files stay behind"
+
+        from app.main import app
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as anyone:
+            got = await anyone.get(saved.removeprefix("https://shop.test/api"))
+            assert got.status_code == 200 and got.headers["content-type"] == "image/jpeg", got.text
+            assert (await anyone.get("/catalog/images/00000000-0000-0000-0000-000000000000")).status_code == 404
+            assert (await anyone.get("/catalog/images/..%2f..%2fetc")).status_code in (404, 422)
+            for method, path in (("GET", "/catalog"), ("GET", "/catalog/products"), ("POST", "/catalog/images"), ("DELETE", "/catalog/images/x")):
+                assert (await anyone.request(method, path)).status_code == 401, path
+
+        for data, base, status in ((b"not an image", "https://shop.test", 422), (webp.getvalue(), "http://localhost:8000/", 409)):
+            with patch.object(settings, "public_api_url", ""):
+                try:
+                    await catalog.save_image(photo(data), base)
+                except HTTPException as error:
+                    assert error.status_code == status, error
+                else:
+                    raise AssertionError("accepted")
+
+
 async def main():
     await reading()
+    await writing()
+    await photos()
     print("catalog: all checks passed")
 
 

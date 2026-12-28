@@ -35,6 +35,7 @@ from app.routers.webhooks import router as webhooks_router
 from app.routers.whatsapp import router as whatsapp_router
 
 from app.utils.flow_media import LIMITS as FLOW_LIMITS
+from app.utils.image_convert import UPLOAD_LIMIT as IMAGE_UPLOAD_LIMIT
 from app.utils.inbox_media import LIMITS as INBOX_LIMITS
 from app.routers.inbox import media_router as inbox_media_router, router as inbox_router
 from app.workers import inbox_worker
@@ -73,7 +74,8 @@ plugins.setup()
 app = FastAPI(
     title="OpenPing API", version="2.0.0", lifespan=lifespan, generate_unique_id_function=lambda route: route.name
 )
-app.add_middleware(UploadGuard, limits={"/inbox/media": INBOX_LIMITS, "/flows/media": FLOW_LIMITS})
+app.add_middleware(UploadGuard, limits={"/inbox/media": INBOX_LIMITS, "/flows/media": FLOW_LIMITS,
+                                         "/catalog/images": {"image": IMAGE_UPLOAD_LIMIT}})
 app.add_middleware(AuthenticationMiddleware)
 
 cors_origins = settings.resolved_cors_origins

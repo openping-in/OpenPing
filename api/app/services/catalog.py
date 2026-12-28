@@ -1,13 +1,22 @@
 """The WhatsApp account's product catalog. Meta holds it and OpenPing keeps no copy, so products
 changed in Commerce Manager show here straight away."""
 
+import asyncio
+import re
 from contextlib import contextmanager
+from pathlib import Path
+from uuid import uuid4
 
-from fastapi import HTTPException
+from fastapi import HTTPException, UploadFile
+from fastapi.responses import FileResponse
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core import whatsapp_client as whatsapp
+from app.core.settings import settings
 from app.core.whatsapp_connection import active_scope, configured
+from app.schemas.catalog import ProductBody
+from app.utils.image_convert import UPLOAD_LIMIT, to_whatsapp_image
+from app.utils.inbox_media import LocalObjects
 
 PRODUCT_FIELDS = "retailer_id,name,description,price,currency,image_url,url,availability,condition,brand,review_status"
 
@@ -74,3 +83,89 @@ def _product(item: dict) -> dict:
             "price": item.get("price") or "", "currency": item.get("currency") or "", "image_link": item.get("image_url") or "",
             "link": item.get("url") or "", "availability": item.get("availability") or "", "condition": item.get("condition") or "",
             "brand": item.get("brand") or "", "review_status": item.get("review_status") or ""}
+
+
+async def save(session: AsyncSession, bodies: list[ProductBody]) -> dict:
+    """Add products, or replace the ones whose ID is already in the catalog."""
+    with _meta_errors():
+        meta, catalog = await _open(session)
+        return await _submit(meta, catalog, [{"method": "UPDATE", "data": _item(body, catalog["name"])} for body in bodies])
+
+
+async def delete(session: AsyncSession, product_id: str) -> dict:
+    with _meta_errors():
+        meta, catalog = await _open(session)
+        return await _submit(meta, catalog, [{"method": "DELETE", "data": {"id": product_id}}])
+
+
+def _item(body: ProductBody, shop: str) -> dict:
+    return {"id": body.id or uuid4().hex, "title": body.name, "description": body.description,
+            "price": f"{body.price:f} {body.currency}", "image": [{"url": str(body.image_link)}], "link": str(body.link),
+            "availability": body.availability, "condition": body.condition, "brand": body.brand or shop}  # Meta requires a brand
+
+
+async def _submit(meta: whatsapp.WhatsApp, catalog: dict, requests: list[dict]) -> dict:
+    """Meta checks the batch now and applies it a little later; `handle` asks progress() how it went."""
+    answer = await meta.request("POST", f"{catalog['id']}/items_batch", timeout=60,
+                                json={"item_type": "PRODUCT_ITEM", "allow_upsert": True, "requests": requests})
+    problems = [f"{row.get('retailer_id')}: {error.get('message')}" if len(requests) > 1 else str(error.get("message"))
+                for row in answer.get("validation_status") or [] for error in row.get("errors") or []]
+    handles = answer.get("handles") or []
+    if not handles:
+        raise HTTPException(422, "; ".join(problems[:5]) or "Meta did not accept this")
+    return {"handle": handles[0], "problems": problems[:20]}
+
+
+async def progress(session: AsyncSession, handle: str) -> dict:
+    with _meta_errors():
+        meta, catalog = await _open(session)
+        answer = await meta.request("GET", f"{catalog['id']}/check_batch_request_status",
+                                    params={"handle": handle, "load_ids_of_invalid_requests": "true"})
+    batch = (answer.get("data") or [{}])[0]
+    problems = [str(error.get("message")) for error in batch.get("errors") or []]
+    if not problems and batch.get("errors_total_count"):
+        problems = [f"Meta refused {batch['errors_total_count']}: {', '.join(map(str, batch.get('ids_of_invalid_requests') or []))}"]
+    return {"done": batch.get("status") == "finished", "problems": problems[:20]}
+
+
+class CatalogImages(LocalObjects):
+    """Product photos. Meta fetches them by link, so unlike other uploads anyone with the link may
+    open one. ponytail: kept for good, as Meta fetches a photo again; clean up if disk use matters."""
+
+    def __init__(self):
+        # Inside the flow files' directory, which every install already keeps on a volume.
+        self.root = Path(settings.flow_media_dir).resolve() / "catalog"
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+
+
+async def save_image(file: UploadFile, base_url: str) -> dict:
+    base = (settings.public_api_url or base_url).rstrip("/")
+    if re.match(r"https?://(localhost|127\.|0\.0\.0\.0|\[::1\])", base):
+        raise HTTPException(409, "Meta can't fetch photos from this server, as it has no public address. "
+                                 "Set PUBLIC_API_URL, or paste an image link instead.")
+    data = await file.read(UPLOAD_LIMIT + 1)
+    if len(data) > UPLOAD_LIMIT:
+        raise HTTPException(413, "Photos can be up to 25 MB")
+    images, key = CatalogImages(), str(uuid4())
+    original = images.root / f"{key}.upload"
+    kept = original
+    try:
+        original.write_bytes(data)
+        kept, *_ = await asyncio.to_thread(to_whatsapp_image, original, file.filename or "photo")
+        images.commit(kept, key)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    finally:
+        original.unlink(missing_ok=True)
+        kept.unlink(missing_ok=True)
+    return {"image_link": f"{base}/catalog/images/{key}"}
+
+
+def image(image_id: str) -> FileResponse:
+    path = CatalogImages().path(image_id)
+    if not path.is_file():
+        raise HTTPException(404, "Photo not found")
+    with path.open("rb") as file:
+        mime = "image/png" if file.read(4) == b"\x89PNG" else "image/jpeg"
+    return FileResponse(path, media_type=mime, headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox",
+                                                        "Cache-Control": "public, max-age=31536000, immutable"})

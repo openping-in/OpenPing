@@ -39,7 +39,9 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
     async def dispatch(
         self, request: Request, call_next: RequestResponseEndpoint
     ) -> Response:
-        if request.url.path in PUBLIC_PATHS:
+        # Meta fetches product photos by link; their IDs can't be guessed.
+        if request.url.path in PUBLIC_PATHS or (
+                request.method in {"GET", "HEAD"} and request.url.path.startswith("/catalog/images/")):
             return await call_next(request)
 
         authorization = request.headers.get("authorization", "")
