@@ -15,6 +15,8 @@ export type PreviewValues = {
   body?: Record<string, PreviewValue>
   /** The media actually being sent, when the view knows it (a public URL, an uploaded file name). */
   media?: { url?: string; name?: string }
+  /** The products picked for a carousel, one for each card. */
+  products?: { name: string; price: string; image_link: string }[]
 }
 
 /** Inline text after WhatsApp formatting: *bold*, _italic_, ~strike~, `code`, ```monospace```. */
@@ -37,6 +39,8 @@ export type PreviewCard = {
   header: PreviewHeader | null
   body: Inline[] | null
   product: boolean
+  /** The picked product's name and price. */
+  title?: string
   buttons: PreviewButton[]
 }
 
@@ -269,11 +273,13 @@ export function previewModel(
     buttons: [...(c.buttons ?? []).map((b) => button(b, draft)), ...(fixed ? [{ kind: "catalog" as const, label: fixed, empty: false }] : [])],
     cards:
       type === "CAROUSEL"
-        ? (c.carousel ?? []).map((card) => {
+        ? (c.carousel ?? []).map((card, i) => {
             const product = String(card.header?.format ?? "").toUpperCase() === "PRODUCT"
             const text = card.body?.text ?? ""
+            const picked = product ? values?.products?.[i] : undefined
             return {
-              header: header(card.header, undefined),
+              header: header(card.header, picked && { media: { url: picked.image_link } }),
+              title: picked && `${picked.name} · ${picked.price}`,
               body: product || !text.trim() ? null : parseInline(text),
               product,
               buttons: (card.buttons ?? []).map((b) => button(b, draft)),

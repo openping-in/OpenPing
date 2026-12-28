@@ -87,7 +87,7 @@ export function TemplatePreview({ components, values, draft = false, frame = "ch
               <div className="flex flex-col gap-1 p-1">
                 {card.header && <Header header={card.header} draft={draft} small />}
                 {card.product ? (
-                  <p className="m-0 px-1 text-[var(--wa-muted)]">Product name · price</p>
+                  <p className={`m-0 px-1 ${card.title ? "" : "text-[var(--wa-muted)]"}`}>{card.title ?? "Product name · price"}</p>
                 ) : card.body ? (
                   <p dir="auto" className="m-0 line-clamp-4 px-1 break-words whitespace-pre-wrap [overflow-wrap:anywhere]"><Rich nodes={card.body} /></p>
                 ) : (

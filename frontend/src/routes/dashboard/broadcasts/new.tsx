@@ -17,7 +17,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { API } from "@/lib/api";
-import type { Product } from "@/lib/catalog";
+import { type Product, type ProductLimits, productsHint, productsMissing } from "@/lib/catalog";
 import { formatError } from "@/lib/api-error";
 import { ClockTimePicker } from "@/components/clock-time-picker";
 import { MEDIA_DAYS_AHEAD, dayOptions, mediaScheduleLimit, timeOptions } from "@/lib/schedule-options";
@@ -56,12 +56,12 @@ export const Route = createFileRoute("/dashboard/broadcasts/new")({
 
 // Use API-declared variables so placeholder rules stay in the backend.
 type RequiredVariables = {
-  // A catalog template's products; null for other templates.
-  products: { min: number; max: number } | null;
+  products: ProductLimits;
   parameter_format: "POSITIONAL" | "NAMED";
   header: { format: string | null; tokens: string[]; media: boolean; sample: boolean; location: boolean };
   body: { tokens: string[] };
-  buttons: { index: number; type: string; label: string; url?: string; default?: string }[];
+  // A carousel card's button is "card0.1".
+  buttons: { index: number | string; type: string; label: string; url?: string; default?: string }[];
   contact_fields: string[];
 };
 
@@ -448,9 +448,10 @@ function NewBroadcastPage() {
     ]),
   ];
 
+  const missingProducts = productsMissing(required?.products, products.length);
   const missing = [
     ...(required ? missingValues(required, { header, body, buttons }) : []),
-    ...(required?.products && products.length < required.products.min ? ["a product from your catalog"] : []),
+    ...(missingProducts ? [missingProducts] : []),
   ];
 
   // Over the full daily limit, waiting never helps: only "send what fits" is allowed. Over
@@ -472,6 +473,7 @@ function NewBroadcastPage() {
     header: forPreview(header),
     body: forPreview(body),
     media: { url: mediaPreview || products[0]?.image_link || "", name: header.filename },
+    products,
   };
 
   // What each step still needs, so a disabled button always says why.
@@ -927,7 +929,7 @@ function NewBroadcastPage() {
             <Label>{required.products.min === 0 ? "Cover product (optional)" : required.products.max === 1 ? "Product to send" : "Products to send"}</Label>
             <ProductPicker picked={products} max={required.products.max} disabled={sending || testing} onChange={setProducts} />
             <p className={`m-0 ${hintCls}`}>
-              {required.products.min === 0 ? "Its picture shows on the message. Leave empty to use the first product in your catalog." : required.products.max === 1 ? "Everyone gets this product." : "Everyone gets the same products, in the order you pick them."}
+              {productsHint(required.products)}
             </p>
           </div>
         ) : null}
@@ -983,7 +985,7 @@ function NewBroadcastPage() {
             {required?.buttons.map((button) => (
               <VariableInput
                 key={`btn-${button.index}`}
-                label={button.label || `Button ${button.index + 1}`}
+                label={button.label || `Button ${Number(button.index) + 1}`}
                 hint={
                   button.type === "URL"
                     ? `Goes at the end of ${button.url?.replace(/\{\{.*\}\}$/, "")}`

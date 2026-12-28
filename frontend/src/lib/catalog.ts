@@ -45,3 +45,17 @@ export async function applied({ handle, problems }: Submitted): Promise<string[]
   }
   return null
 }
+
+/** How many products a catalog template takes; null for other templates. A carousel takes one for each card. */
+export type ProductLimits = { min: number; max: number } | null
+
+/** What a template still needs from the catalog, or null. */
+export const productsMissing = (limits: ProductLimits | undefined, picked: number) =>
+  !limits || picked >= limits.min ? null
+    : limits.min === 1 ? "a product from your catalog" : `${limits.min} products from your catalog, one for each card`
+
+export function productsHint({ min, max }: NonNullable<ProductLimits>) {
+  if (min === 0) return "Its picture shows on the message. Leave empty to use the first product in your catalog."
+  if (max === 1) return "The message shows this product."
+  return min === max ? `One product for each of the ${max} cards, in the order you pick them.` : "Products show in the order you pick them."
+}
