@@ -244,11 +244,12 @@ def sent_snapshot(kind: str, content, stored_template: dict | None = None) -> di
     return snapshot
 
 
-async def queue_sent(session, number, phone, mid, kind, content, *, name="", create_contact=True):
+async def queue_sent(session, number, phone, mid, kind, content, *, name="", create_contact=True, products=None):
     """Put a message sent outside the inbox (an automation step, a template test) in the contact's
     thread before it goes to Meta. Returns the callback data to send with it, so even its first status
     finds it; None if the thread can't show it. Calling it again for the same mid reuses the message.
-    With create_contact=False an unknown number gets a thread but isn't saved as a contact."""
+    With create_contact=False an unknown number gets a thread but isn't saved as a contact.
+    `products` names a catalog message's products: its content holds only their IDs."""
     waba, active, _ = await active_scope(session, phone_number_id=number)
     phone = phone.lstrip("+")
     if number != active or not re.fullmatch(r"[0-9]{7,15}", phone):
@@ -262,6 +263,8 @@ async def queue_sent(session, number, phone, mid, kind, content, *, name="", cre
             stored = next((t.components for t in await TemplateRepository(session).approved(waba)
                            if t.name == content.get("name") and t.language == (content.get("language") or {}).get("code")), None)
         snapshot = sent_snapshot(kind, content, stored)
+        if products:
+            snapshot["products"] = products
         if sent_media(kind, content)[0] and snapshot.get("parts"):
             snapshot["parts"]["header"] = ""  # the picture shows instead of "[image]"
         conversation = await conversation_for(session, waba, number, phone, name, phone=phone, create_contact=create_contact)

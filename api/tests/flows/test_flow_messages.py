@@ -290,6 +290,14 @@ def others():
     assert carousel["action"]["cards"][1] == {"card_index": 1, "type": "product", "action": {"product_retailer_id": "SKU2", "catalog_id": "9"}}
     assert problems("send_product_carousel", catalog_id="9", body="x", products=sku[:1]) == ["pick at least two products"]
 
+    # The thread names the products; the message itself holds only their IDs.
+    from app.temporal.activities.send_session_message import _products
+    named = [{"name": "Lamp", "price": ""}, {"name": "SKU2", "price": ""}]
+    picked = [{"retailer_id": "SKU1", "name": "Lamp"}, {"retailer_id": "SKU2", "name": ""}]
+    assert _products({"product": picked[0]}) == named[:1]
+    assert _products({"products": picked}) == named == _products({"sections": [{"products": picked[:1]}, {"products": picked[1:]}]})
+    assert _products({"text": "hi"}) == _products({"thumbnail": picked[0]}) == []
+
     address = build_message("send_address_request", {"body": "Where to?"}, c)[1]
     assert address["action"] == {"name": "address_message", "parameters": {"country": "IN", "values": {"name": "Asha K", "phone_number": "919800000000"}}}
     filled = reply_of({"type": "interactive", "interactive": {"type": "nfm_reply", "nfm_reply": {"name": "address_message", "response_json": "{}"}}})

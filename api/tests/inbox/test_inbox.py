@@ -449,6 +449,11 @@ async def run():
                       callback == again == f"inbox:v1:{cid}:{sent}" and await keys_in(cid) == before_keys + 1
                       and next(c for c in (await client.get("/inbox/conversations")).json()["conversations"] if c["id"] == cid)["unread_count"] == unread)
                 check("a queued flow message shows QUEUED", await state(sent) == "QUEUED")
+                product, lamp = str(uuid4()), [{"name": "Lamp", "price": ""}]
+                await flow_step(settings.meta_phone_number_id, "919876543210", product, "interactive",
+                                {"type": "product", "action": {"catalog_id": "9", "product_retailer_id": "SKU1"}}, products=lamp)
+                thread = (await client.get(f"/inbox/conversations/{cid}/messages")).json()["messages"]
+                check("a flow's catalog message names its products", next(m for m in thread if m["id"] == product)["content"]["products"] == lamp)
                 await process(payload(statuses=[{"id": "wamid.flow-buttons", "status": "read", "timestamp": "10",
                                                  "recipient_id": "919876543210", "biz_opaque_callback_data": callback}]))
                 check("a status that beats the send's answer still finds the flow message", await state(sent) == "READ")
