@@ -76,6 +76,18 @@ async def reading():
     assert "catalog_management" in await refused(Meta(products=denied), catalog.products(None), 403)
 
 
+async def messages():
+    cap = {"retailer_id": "cap", "name": "Cap", "price": "₹99.00"}
+    meta = Meta(products={"data": [cap, SHOE]})
+    one, shown = await with_meta(meta, catalog.message(None, ["shoe-1"], "  For you "))
+    assert one == {"type": "product", "body": {"text": "For you"}, "action": {"catalog_id": "77", "product_retailer_id": "shoe-1"}}
+    assert shown == {"text": "For you", "products": [{"name": "Shoe", "price": "₹499.00"}]}
+    many, shown = await with_meta(meta, catalog.message(None, ["shoe-1", "cap", "cap"], ""))
+    assert many["type"] == "product_list" and many["header"]["text"] == "Shop" and many["body"]["text"], many
+    assert many["action"]["sections"][0]["product_items"] == [{"product_retailer_id": "shoe-1"}, {"product_retailer_id": "cap"}]
+    assert "gone" in await refused(meta, catalog.message(None, ["cap", "gone"], ""), 422)
+
+
 def product(**changes):
     return ProductBody(**{"name": " Shoe ", "description": "Red", "price": "1499.50", "currency": "INR",
                           "image_link": "https://x.test/s.jpg", "link": "https://x.test/shoe", **changes})
@@ -178,6 +190,7 @@ async def photos():
 
 async def main():
     await reading()
+    await messages()
     await writing()
     await importing()
     await photos()

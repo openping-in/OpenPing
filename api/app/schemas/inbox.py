@@ -1,5 +1,5 @@
 import json
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field as PydanticField, model_validator
 
@@ -17,11 +17,13 @@ class StartBody(BaseModel):
 
 class SendBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    type: Literal["text", "template", "image", "audio", "video", "document", "sticker", "reaction"] = "text"
+    type: Literal["text", "template", "image", "audio", "video", "document", "sticker", "reaction", "product"] = "text"
     text: str = PydanticField(default="", max_length=4096)
     template_id: Id | None = None
     variables: dict = PydanticField(default_factory=dict)
     asset_id: Id | None = None
+    # From the catalog. WhatsApp shows at most 30 in one message.
+    product_ids: list[Annotated[str, PydanticField(min_length=1, max_length=100)]] = PydanticField(default_factory=list, max_length=30)
     reply_to: Id | None = None
     emoji: str = PydanticField(default="", max_length=16)
     resend_of: Id | None = None
@@ -37,6 +39,10 @@ class SendBody(BaseModel):
             raise ValueError("An uploaded attachment is required")
         if self.type == "reaction" and not self.reply_to:
             raise ValueError("A reaction target is required")
+        if (self.type == "product") != bool(self.product_ids):
+            raise ValueError("A product message needs products, and only a product message can have them")
+        if self.type == "product" and len(self.text) > 1024:
+            raise ValueError("The text with products must be at most 1024 characters")
         media_types = {"image", "audio", "video", "document", "sticker"}
         if self.asset_id and self.type not in media_types:
             raise ValueError("Only attachment messages may reference a media asset")

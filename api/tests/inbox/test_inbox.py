@@ -215,6 +215,22 @@ async def run():
                 check("late SENT never regresses READ", await state(mid) == "READ")
                 changes = (await client.get(f"/inbox/conversations/{cid}/messages")).json()
                 check("a reload shows the existing bubble's READ state", any(m["id"] == mid and m["state"] == "READ" for m in changes["messages"]))
+                # Products come from the Meta catalog when the reply is queued, not again when it goes out.
+                shop = AsyncMock(side_effect=[{"data": [{"id": "77", "name": "Shop"}]}, {"data": [{"retailer_id": "a/1", "name": "Shoe", "price": "₹499.00"}]}])
+                with patch.object(whatsapp.WhatsApp, "request", new=shop):
+                    response = await client.post(f"/inbox/conversations/{cid}/messages", json={"type": "product", "product_ids": ["a/1"], "text": "For you"})
+                shoe = response.json()["message_id"]
+                await dispatch(shoe)
+                check("a product message goes out as WhatsApp's product type", response.status_code == 202 and send_calls[-1]["type"] == "interactive"
+                      and send_calls[-1]["interactive"]["action"] == {"catalog_id": "77", "product_retailer_id": "a/1"})
+                sent = next(m for m in (await client.get(f"/inbox/conversations/{cid}/messages")).json()["messages"] if m["id"] == shoe)
+                check("the thread shows the product", sent["content"]["products"] == [{"name": "Shoe", "price": "₹499.00"}] and sent["content"]["text"] == "For you")
+                check("products need a product message", (await client.post(f"/inbox/conversations/{cid}/messages", json={"type": "text", "text": "x", "product_ids": ["a"]})).status_code == 422
+                      and (await client.post(f"/inbox/conversations/{cid}/messages", json={"type": "product"})).status_code == 422)
+                order = {"catalog_id": "77", "text": "Gift wrap", "product_items": [{"product_retailer_id": "a/1", "quantity": 2, "item_price": 499, "currency": "INR"}]}
+                await process(payload({**message("wamid.order"), "type": "order", "order": order}))
+                got = next(m for m in (await client.get(f"/inbox/conversations/{cid}/messages")).json()["messages"] if m["wamid"] == "wamid.order")
+                check("an order arrives with its items", got["content"]["text"] == "Order: 1 product" and got["content"]["raw"]["order"] == order)
                 # A reply waits in Redis and publishes a job; the number's consumer sends it.
                 publish_job.reset_mock()
                 response = await client.post(f"/inbox/conversations/{cid}/messages", json={"type": "text", "text": "Sent by the job"})

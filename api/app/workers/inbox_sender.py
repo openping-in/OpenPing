@@ -19,6 +19,7 @@ from app.core import queue as send_queue
 from app.core.coordinator import sender_turn
 from app.utils.pacing import pace
 from app.utils.message_payload import MissingValue, build_components
+from app.services import catalog
 from app.services.messages import MessageService
 from app.models.inbox import MessageKey
 from app.repositories.inbox import InboxRepository
@@ -96,7 +97,7 @@ async def build_dispatch(session, conversation, body):
         except (MissingValue, AttributeError) as error:
             raise HTTPException(422, str(error)) from error
         payload["template"] = {"name": template.name, "language": {"code": template.language}, "components": components}
-    elif kind != "reaction":
+    elif kind not in {"reaction", "product"}:  # stage adds the products
         # The provider ID is resolved at dispatch from the stable asset reference.
         payload[kind] = {"asset_id": body["asset_id"]}
         if body.get("text") and kind in {"image", "video", "document"}:
@@ -117,6 +118,10 @@ async def stage(session, cid, actor, body):
         except MissingValue as error:
             raise HTTPException(422, str(error)) from error
     dispatch = await build_dispatch(session, conversation, body)  # reject bad template values before storing
+    products = None
+    if body["type"] == "product":
+        dispatch["type"] = "interactive"
+        dispatch["interactive"], products = await catalog.message(session, body["product_ids"], body.get("text", ""))
     if body.get("resend_of"):
         # Held to commit, so two tabs can't both resend the same reply.
         await repo.lock_conversation(cid)
@@ -134,6 +139,8 @@ async def stage(session, cid, actor, body):
     if body["type"] == "template":
         template = await TemplateService(TemplateRepository(session)).get(body["template_id"])
         shown = template_snapshot(template.components, dispatch["template"].get("components", []), template.name)
+    if products:
+        shown |= products
     snapshot = {**shown, "sent_by": actor,
                 "request": body, "dispatch": dispatch, "reply_to": body.get("reply_to"), "asset_id": body.get("asset_id")}
     # Content and the QUEUED state are stored before the key commits, so a visible reply has both.

@@ -202,12 +202,15 @@ def summary(message):
         name = body[0].get("name")
         name = name.get("formatted_name") if isinstance(name, dict) else None
         return f"Contact: {name}" if name else "Contact card"
+    if kind == "order" and isinstance(body, dict):
+        count = len(body.get("product_items") or [])
+        return f"Order: {count} {'product' if count == 1 else 'products'}"
     if kind == "unsupported":
         # Meta sends no content for these (polls, for one), only the type, on newer API versions.
         inner = body.get("type") if isinstance(body, dict) else None
         label = {"poll_creation": "Poll"}.get(inner) or "Message"
         return f"{label} (can't be shown here)"
-    return {"contacts": "Contact card", "order": "Order", "system": "System update"}.get(kind, f"Unsupported message ({kind})")
+    return {"contacts": "Contact card", "system": "System update"}.get(kind, f"Unsupported message ({kind})")
 
 
 def template_snapshot(stored: dict | None, components: list[dict], name: str) -> dict:

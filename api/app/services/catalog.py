@@ -86,6 +86,25 @@ async def products(session: AsyncSession, *, q: str = "", ids: list[str] | None 
             "next_cursor": (paging.get("cursors") or {}).get("after") if paging.get("next") else None}
 
 
+async def message(session: AsyncSession, ids: list[str], text: str) -> tuple[dict, dict]:
+    """(WhatsApp's `interactive` for these products, what the thread shows)."""
+    ids = list(dict.fromkeys(ids))
+    with _meta_errors():
+        meta, catalog = await _open(session)
+        page = await meta.list_catalog_products(catalog["id"], fields="retailer_id,name,price", limit=100,
+                                                filter={"retailer_id": {"is_any": ids}})
+    found = {item.get("retailer_id"): item for item in page.get("data") or []}
+    if missing := [i for i in ids if i not in found]:
+        raise HTTPException(422, f"No longer in your catalog: {', '.join(missing[:5])}")
+    text = text.strip() or f"Take a look at {'this product' if len(ids) == 1 else 'these products'}"
+    interactive = {"type": "product", "body": {"text": text}, "action": {"catalog_id": catalog["id"], "product_retailer_id": ids[0]}}
+    if len(ids) > 1:
+        interactive = {"type": "product_list", "header": {"type": "text", "text": catalog["name"][:60]}, "body": {"text": text},
+                       "action": {"catalog_id": catalog["id"], "sections": [
+                           {"title": "Products", "product_items": [{"product_retailer_id": i} for i in ids]}]}}
+    return interactive, {"text": text, "products": [{"name": found[i].get("name") or i, "price": found[i].get("price") or ""} for i in ids]}
+
+
 def _product(item: dict) -> dict:
     return {"id": item.get("retailer_id") or "", "name": item.get("name") or "", "description": item.get("description") or "",
             "price": item.get("price") or "", "currency": item.get("currency") or "", "image_link": item.get("image_url") or "",
