@@ -261,8 +261,8 @@ export function previewModel(
       type === "LIMITED_TIME_OFFER"
         ? { text: offerText.trim() || "Expiring offer!", empty: !offerText.trim(), expires: c.limited_time_offer?.has_expiration ?? true }
         : null,
-    // Catalog and single-product messages lead with a product image Meta picks.
-    header: type === "CATALOG" || type === "SPM" ? { kind: "media", format: "PRODUCT" } : header(c.header, values),
+    // Catalog and single-product messages lead with a product's image: the picked one's, else Meta's choice.
+    header: type === "CATALOG" || type === "SPM" ? { kind: "media", format: "PRODUCT", ...(values?.media?.url ? { url: values.media.url } : {}) } : header(c.header, values),
     body: parseInline(bodyText, values?.body),
     bodyEmpty: !bodyText.trim(),
     footer: c.footer?.text?.trim() || null,

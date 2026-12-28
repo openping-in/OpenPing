@@ -46,7 +46,7 @@ type Thread = { conversation: Conversation; messages: Message[]; broadcasts: Bro
 type Template = {
   id: string; name: string; language: string; category: string; sendable: boolean; reason: string | null;
   components: TemplateComponents | null;
-  variables: { header: { tokens: string[]; media: boolean; location: boolean }; body: { tokens: string[] }; buttons: { index: number; label: string }[] };
+  variables: { products: { min: number } | null; header: { tokens: string[]; media: boolean; location: boolean }; body: { tokens: string[] }; buttons: { index: number; label: string }[] };
 };
 type Values = { header: Record<string, string>; body: Record<string, string>; buttons: Record<string, string> };
 const NO_VALUES: Values = { header: {}, body: {}, buttons: {} };
@@ -698,7 +698,7 @@ function TemplatePicker({ templates, template, values, disabled, required, onPic
             </div>
             <ul role="listbox" aria-label="Approved templates" className="m-0 flex list-none flex-col gap-0.5 overflow-y-auto p-1.5">
               {shown.map((t) => {
-                const blocked = !t.sendable || t.variables.header.media || t.variables.header.location;
+                const blocked = !t.sendable || t.variables.header.media || t.variables.header.location || !!t.variables.products?.min;
                 const on = t.id === template?.id;
                 return <li key={t.id} role="option" aria-selected={on} aria-disabled={blocked}>
                   <button type="button" disabled={blocked} onClick={() => { onPick(String(t.id)); setOpen(false); }}
@@ -709,7 +709,7 @@ function TemplatePicker({ templates, template, values, disabled, required, onPic
                       <span className="flex-none text-[11px] text-[var(--op-muted)]">{t.language}</span>
                       {on && <Check size={14} className="flex-none text-[var(--op-rust)]" />}
                     </span>
-                    <span className="line-clamp-1 text-[12px] text-[var(--op-muted)]">{blocked ? (t.sendable ? "Has a media or location header: send it from Campaigns" : t.reason ?? "Not sendable yet") : t.components?.body?.text ?? "No body text"}</span>
+                    <span className="line-clamp-1 text-[12px] text-[var(--op-muted)]">{blocked ? (t.sendable ? t.variables.products?.min ? "Needs products: send it from Campaigns" : "Has a media or location header: send it from Campaigns" : t.reason ?? "Not sendable yet") : t.components?.body?.text ?? "No body text"}</span>
                   </button>
                 </li>;
               })}

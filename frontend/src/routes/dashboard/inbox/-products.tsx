@@ -8,9 +8,9 @@ import { type Product, type ProductPage, catalogApi, findProducts } from "@/lib/
 // WhatsApp's limit for one message.
 const MOST = 30
 
-/** Picks catalog products to send with a reply. */
-export function ProductPicker({ picked, disabled, onChange, onClose }: {
-  picked: Product[]; disabled: boolean; onChange: (picked: Product[]) => void; onClose: () => void
+/** Picks catalog products to send. With `max` 1, picking another replaces the first. */
+export function ProductPicker({ picked, disabled, max = MOST, onChange, onClose }: {
+  picked: Product[]; disabled: boolean; max?: number; onChange: (picked: Product[]) => void; onClose?: () => void
 }) {
   const [query, setQuery] = useState("")
   const [found, setFound] = useState<Product[] | null>(null)
@@ -26,7 +26,7 @@ export function ProductPicker({ picked, disabled, onChange, onClose }: {
     return () => { live = false; clearTimeout(timer) }
   }, [query])
 
-  const toggle = (p: Product) => onChange(picked.some((x) => x.id === p.id) ? picked.filter((x) => x.id !== p.id) : [...picked, p])
+  const toggle = (p: Product) => onChange(picked.some((x) => x.id === p.id) ? picked.filter((x) => x.id !== p.id) : max === 1 ? [p] : [...picked, p])
 
   return (
     <div className="flex flex-col gap-2.5 rounded-2xl border border-[var(--op-line-3)] bg-[var(--op-panel)] p-3">
@@ -35,8 +35,8 @@ export function ProductPicker({ picked, disabled, onChange, onClose }: {
           <Search size={15} className="flex-none text-[var(--op-muted)]" />
           <input autoFocus aria-label="Search products" placeholder="Search products" value={query} onChange={(e) => setQuery(e.target.value)} className="min-w-0 flex-1 border-0 bg-transparent text-[13px] text-[var(--op-ink)] outline-none placeholder:text-[var(--op-muted)]" />
         </label>
-        {picked.length > 0 && <span className="flex-none text-xs font-semibold text-[var(--op-ink-3)]">{picked.length} of {MOST}</span>}
-        <button type="button" onClick={onClose} aria-label="Back to a plain reply" className="flex size-9 flex-none cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-[var(--op-muted)] hover:bg-[var(--op-chip)]"><X size={16} /></button>
+        {picked.length > 0 && <span className="flex-none text-xs font-semibold text-[var(--op-ink-3)]">{picked.length} of {max}</span>}
+        {onClose && <button type="button" onClick={onClose} aria-label="Back to a plain reply" className="flex size-9 flex-none cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-[var(--op-muted)] hover:bg-[var(--op-chip)]"><X size={16} /></button>}
       </div>
       {error ? <p role="alert" className="m-0 text-xs text-destructive">{error} <Link to="/dashboard/catalog" className="font-semibold text-[#C2410C]">Open Catalog</Link></p>
         : !found ? <div className="grid grid-cols-[repeat(auto-fill,minmax(210px,1fr))] gap-1.5">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-[58px] rounded-xl" />)}</div>
@@ -45,7 +45,7 @@ export function ProductPicker({ picked, disabled, onChange, onClose }: {
           {found.map((p) => {
             const on = picked.some((x) => x.id === p.id)
             return <li key={p.id}>
-              <button type="button" aria-pressed={on} disabled={disabled || (!on && picked.length >= MOST)} onClick={() => toggle(p)}
+              <button type="button" aria-pressed={on} disabled={disabled || (!on && max > 1 && picked.length >= max)} onClick={() => toggle(p)}
                 className={`flex w-full cursor-pointer items-center gap-2.5 rounded-xl border-0 p-1.5 text-left text-[var(--op-ink)] disabled:cursor-not-allowed disabled:opacity-50 ${on ? "bg-[var(--op-peach-2)] shadow-[inset_0_0_0_1px_var(--op-peach-line)]" : "bg-[var(--op-card)] shadow-[inset_0_0_0_1px_var(--op-line)] hover:bg-[var(--op-chip)]"}`}>
                 <span className="size-[46px] flex-none overflow-hidden rounded-lg bg-[var(--op-chip)]">{p.image_link && <img src={p.image_link} alt="" loading="lazy" referrerPolicy="no-referrer" className="size-full object-cover" />}</span>
                 <span className="flex min-w-0 flex-1 flex-col"><span className="truncate text-[13px] font-semibold">{p.name}</span><span className="text-xs text-[var(--op-muted)]">{p.price}</span></span>

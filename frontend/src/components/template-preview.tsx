@@ -182,7 +182,7 @@ function Header({ header, draft, small = false }: { header: PreviewHeader; draft
 
   const height = small ? "h-20" : "h-32"
   // Sample links from Meta expire, so a broken image falls back to the placeholder.
-  if (header.format === "IMAGE" && header.url && broken !== header.url) {
+  if ((header.format === "IMAGE" || header.format === "PRODUCT") && header.url && broken !== header.url) {
     return <img src={header.url} alt="" loading="lazy" onError={() => setBroken(header.url ?? null)} className={`${height} w-full rounded-md bg-[var(--wa-media)] object-cover`} />
   }
 

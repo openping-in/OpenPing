@@ -1,6 +1,7 @@
 // The Developers page's form, and the same message as a POST body, a curl command and a GET link.
 
 export type SendVariables = {
+  products?: { min: number } | null
   header: { format?: string | null; tokens: string[]; media: boolean; sample: boolean; location: boolean }
   body: { tokens: string[] }
   buttons: { index: number; label?: string; default?: string }[]
