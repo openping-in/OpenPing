@@ -8,6 +8,7 @@ The checks keep their existing assertions, fixtures, and database safeguards.
 | `analytics/` | Campaign reports, ClickHouse schema, event deduplication, and outages |
 | `auth/` | Editing your profile and business details, the address you sign in with, changing your password, the devices you're signed in on, and API tokens |
 | `broadcasts/` | Payloads, media, pacing, API behavior, the Temporal workflow, crash recovery, and duplicate sends |
+| `catalog/` | Reading and changing the Meta product catalog, against a stand-in for Meta |
 | `contacts/` | Sheet parsing, phone normalization, contacts shared by users, one per phone and WABA |
 | `discord/` | Bot startup, reconnects, a rejected token, shutdown, and `/ping` registration |
 | `flows/` | Message step settings, Cloud API payloads, how a flow run follows them, which messages start a flow, and keeping the WhatsApp token out of Temporal history |
@@ -29,6 +30,7 @@ From the repository root:
 cd api
 uv sync --frozen
 uv run python -m tests.auth.test_openapi
+uv run python -m tests.catalog.test_catalog
 uv run python -m tests.contacts.test_contacts_parser
 uv run python -m tests.discord.test_discord_bot
 uv run python -m tests.templates.test_meta_payload

@@ -13,6 +13,7 @@ from app.routers.auth import router as auth_router
 from app.workers import broadcast_consumer
 from app.core import queue as send_queue
 from app.routers.broadcasts import router as broadcasts_router
+from app.routers.catalog import router as catalog_router
 from app.routers.contacts import router as contacts_router
 from app.routers.flows import router as flows_router
 from app.core.db import init_db
@@ -87,6 +88,7 @@ if cors_origins:
 
 app.include_router(auth_router)
 app.include_router(broadcasts_router)
+app.include_router(catalog_router)
 app.include_router(contacts_router)
 app.include_router(flows_router)
 app.include_router(send_router)
