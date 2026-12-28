@@ -23,6 +23,7 @@ import { Route as DashboardAutomationIdRouteImport } from './routes/dashboard/au
 import { Route as DashboardBroadcastsIndexRouteImport } from './routes/dashboard/broadcasts/index'
 import { Route as DashboardBroadcastsIdRouteImport } from './routes/dashboard/broadcasts/$id'
 import { Route as DashboardBroadcastsNewRouteImport } from './routes/dashboard/broadcasts/new'
+import { Route as DashboardCatalogIndexRouteImport } from './routes/dashboard/catalog/index'
 import { Route as DashboardContactsIndexRouteImport } from './routes/dashboard/contacts/index'
 import { Route as DashboardDevelopersIndexRouteImport } from './routes/dashboard/developers/index'
 import { Route as DashboardInboxIndexRouteImport } from './routes/dashboard/inbox/index'
@@ -103,6 +104,11 @@ const DashboardBroadcastsNewRoute = DashboardBroadcastsNewRouteImport.update({
   path: '/broadcasts/new',
   getParentRoute: () => DashboardRouteRoute,
 } as any)
+const DashboardCatalogIndexRoute = DashboardCatalogIndexRouteImport.update({
+  id: '/catalog/',
+  path: '/catalog/',
+  getParentRoute: () => DashboardRouteRoute,
+} as any)
 const DashboardContactsIndexRoute = DashboardContactsIndexRouteImport.update({
   id: '/contacts/',
   path: '/contacts/',
@@ -157,6 +163,7 @@ export interface FileRoutesByFullPath {
   '/dashboard/templates/new': typeof DashboardTemplatesNewRoute
   '/dashboard/automation/': typeof DashboardAutomationIndexRoute
   '/dashboard/broadcasts/': typeof DashboardBroadcastsIndexRoute
+  '/dashboard/catalog/': typeof DashboardCatalogIndexRoute
   '/dashboard/contacts/': typeof DashboardContactsIndexRoute
   '/dashboard/developers/': typeof DashboardDevelopersIndexRoute
   '/dashboard/inbox/': typeof DashboardInboxIndexRoute
@@ -179,6 +186,7 @@ export interface FileRoutesByTo {
   '/dashboard/templates/new': typeof DashboardTemplatesNewRoute
   '/dashboard/automation': typeof DashboardAutomationIndexRoute
   '/dashboard/broadcasts': typeof DashboardBroadcastsIndexRoute
+  '/dashboard/catalog': typeof DashboardCatalogIndexRoute
   '/dashboard/contacts': typeof DashboardContactsIndexRoute
   '/dashboard/developers': typeof DashboardDevelopersIndexRoute
   '/dashboard/inbox': typeof DashboardInboxIndexRoute
@@ -203,6 +211,7 @@ export interface FileRoutesById {
   '/dashboard/templates/new': typeof DashboardTemplatesNewRoute
   '/dashboard/automation/': typeof DashboardAutomationIndexRoute
   '/dashboard/broadcasts/': typeof DashboardBroadcastsIndexRoute
+  '/dashboard/catalog/': typeof DashboardCatalogIndexRoute
   '/dashboard/contacts/': typeof DashboardContactsIndexRoute
   '/dashboard/developers/': typeof DashboardDevelopersIndexRoute
   '/dashboard/inbox/': typeof DashboardInboxIndexRoute
@@ -228,6 +237,7 @@ export interface FileRouteTypes {
     | '/dashboard/templates/new'
     | '/dashboard/automation/'
     | '/dashboard/broadcasts/'
+    | '/dashboard/catalog/'
     | '/dashboard/contacts/'
     | '/dashboard/developers/'
     | '/dashboard/inbox/'
@@ -250,6 +260,7 @@ export interface FileRouteTypes {
     | '/dashboard/templates/new'
     | '/dashboard/automation'
     | '/dashboard/broadcasts'
+    | '/dashboard/catalog'
     | '/dashboard/contacts'
     | '/dashboard/developers'
     | '/dashboard/inbox'
@@ -273,6 +284,7 @@ export interface FileRouteTypes {
     | '/dashboard/templates/new'
     | '/dashboard/automation/'
     | '/dashboard/broadcasts/'
+    | '/dashboard/catalog/'
     | '/dashboard/contacts/'
     | '/dashboard/developers/'
     | '/dashboard/inbox/'
@@ -392,6 +404,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DashboardBroadcastsNewRouteImport
       parentRoute: typeof DashboardRouteRoute
     }
+    '/dashboard/catalog/': {
+      id: '/dashboard/catalog/'
+      path: '/catalog'
+      fullPath: '/dashboard/catalog/'
+      preLoaderRoute: typeof DashboardCatalogIndexRouteImport
+      parentRoute: typeof DashboardRouteRoute
+    }
     '/dashboard/contacts/': {
       id: '/dashboard/contacts/'
       path: '/contacts'
@@ -452,6 +471,7 @@ interface DashboardRouteRouteChildren {
   DashboardTemplatesNewRoute: typeof DashboardTemplatesNewRoute
   DashboardAutomationIndexRoute: typeof DashboardAutomationIndexRoute
   DashboardBroadcastsIndexRoute: typeof DashboardBroadcastsIndexRoute
+  DashboardCatalogIndexRoute: typeof DashboardCatalogIndexRoute
   DashboardContactsIndexRoute: typeof DashboardContactsIndexRoute
   DashboardDevelopersIndexRoute: typeof DashboardDevelopersIndexRoute
   DashboardInboxIndexRoute: typeof DashboardInboxIndexRoute
@@ -468,6 +488,7 @@ const DashboardRouteRouteChildren: DashboardRouteRouteChildren = {
   DashboardTemplatesNewRoute: DashboardTemplatesNewRoute,
   DashboardAutomationIndexRoute: DashboardAutomationIndexRoute,
   DashboardBroadcastsIndexRoute: DashboardBroadcastsIndexRoute,
+  DashboardCatalogIndexRoute: DashboardCatalogIndexRoute,
   DashboardContactsIndexRoute: DashboardContactsIndexRoute,
   DashboardDevelopersIndexRoute: DashboardDevelopersIndexRoute,
   DashboardInboxIndexRoute: DashboardInboxIndexRoute,

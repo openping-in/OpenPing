@@ -28,6 +28,7 @@ const ICON = {
   automation: "M5.5 3.5h2a2 2 0 0 1 2 2v2a2 2 0 0 1-2 2h-2a2 2 0 0 1-2-2v-2a2 2 0 0 1 2-2zM16.5 14.5h2a2 2 0 0 1 2 2v2a2 2 0 0 1-2 2h-2a2 2 0 0 1-2-2v-2a2 2 0 0 1 2-2zM6.5 9.5v2a3 3 0 0 0 3 3h5M17.5 3.5a3 3 0 1 1 0 6 3 3 0 0 1 0-6z",
   campaigns: "M4 10.5v3A1.5 1.5 0 0 0 5.5 15H8l7 4V5L8 9H5.5A1.5 1.5 0 0 0 4 10.5zM18.5 9.5a3.5 3.5 0 0 1 0 5",
   templates: "M7.5 3.5h9a3 3 0 0 1 3 3v11a3 3 0 0 1-3 3h-9a3 3 0 0 1-3-3v-11a3 3 0 0 1 3-3zM8.5 8.5h7M8.5 12h7M8.5 15.5h4",
+  catalog: "M5.5 8h13l1 10.5a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2zM8.5 10.5V7a3.5 3.5 0 0 1 7 0v3.5",
   developers: "M8.5 7.5 4 12l4.5 4.5M15.5 7.5 20 12l-4.5 4.5M13.5 5l-3 14",
   settings: "M12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6zM12 3.5v2M12 18.5v2M3.5 12h2M18.5 12h2M6 6l1.4 1.4M16.6 16.6 18 18M6 18l1.4-1.4M16.6 7.4 18 6",
 }
@@ -40,6 +41,7 @@ const MENU: NavItem[] = [
   { id: "automation", label: "Automation", to: "/dashboard/automation", icon: ICON.automation },
   { id: "campaigns", label: "Campaigns", to: "/dashboard/broadcasts", icon: ICON.campaigns },
   { id: "templates", label: "Templates", to: "/dashboard/templates", icon: ICON.templates },
+  { id: "catalog", label: "Catalog", to: "/dashboard/catalog", icon: ICON.catalog },
 ]
 const GENERAL: NavItem[] = [
   ...MORE_GENERAL,
@@ -132,6 +134,7 @@ const SHORTCUTS: Shortcut[] = [
   { label: "Automation", sub: "Page", words: "flows chatbot bot workflows", to: "/dashboard/automation" },
   { label: "Campaigns", sub: "Page", words: "broadcasts bulk send", to: "/dashboard/broadcasts" },
   { label: "Templates", sub: "Page", words: "message templates meta", to: "/dashboard/templates" },
+  { label: "Catalog", sub: "Page", words: "products shop store commerce items price", to: "/dashboard/catalog" },
   { label: "Developers", sub: "Page", words: "api sdk rest curl post get request send code python typescript rust go golang php", to: "/dashboard/developers" },
   { label: "Settings", sub: "Page", words: "account preferences", to: "/dashboard/settings" },
   { label: "Profile", sub: "Settings", words: "name email phone account edit", to: "/dashboard/settings", hash: "profile" },
