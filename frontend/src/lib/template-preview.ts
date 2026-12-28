@@ -15,6 +15,8 @@ export type PreviewValues = {
   body?: Record<string, PreviewValue>
   /** The media actually being sent, when the view knows it (a public URL, an uploaded file name). */
   media?: { url?: string; name?: string }
+  /** The products picked for a carousel, one for each card. */
+  products?: { name: string; price: string; image_link: string }[]
 }
 
 /** Inline text after WhatsApp formatting: *bold*, _italic_, ~strike~, `code`, ```monospace```. */
@@ -37,6 +39,8 @@ export type PreviewCard = {
   header: PreviewHeader | null
   body: Inline[] | null
   product: boolean
+  /** The picked product's name and price. */
+  title?: string
   buttons: PreviewButton[]
 }
 
@@ -261,19 +265,21 @@ export function previewModel(
       type === "LIMITED_TIME_OFFER"
         ? { text: offerText.trim() || "Expiring offer!", empty: !offerText.trim(), expires: c.limited_time_offer?.has_expiration ?? true }
         : null,
-    // Catalog and single-product messages lead with a product image Meta picks.
-    header: type === "CATALOG" || type === "SPM" ? { kind: "media", format: "PRODUCT" } : header(c.header, values),
+    // Catalog and single-product messages lead with a product's image: the picked one's, else Meta's choice.
+    header: type === "CATALOG" || type === "SPM" ? { kind: "media", format: "PRODUCT", ...(values?.media?.url ? { url: values.media.url } : {}) } : header(c.header, values),
     body: parseInline(bodyText, values?.body),
     bodyEmpty: !bodyText.trim(),
     footer: c.footer?.text?.trim() || null,
     buttons: [...(c.buttons ?? []).map((b) => button(b, draft)), ...(fixed ? [{ kind: "catalog" as const, label: fixed, empty: false }] : [])],
     cards:
       type === "CAROUSEL"
-        ? (c.carousel ?? []).map((card) => {
+        ? (c.carousel ?? []).map((card, i) => {
             const product = String(card.header?.format ?? "").toUpperCase() === "PRODUCT"
             const text = card.body?.text ?? ""
+            const picked = product ? values?.products?.[i] : undefined
             return {
-              header: header(card.header, undefined),
+              header: header(card.header, picked && { media: { url: picked.image_link } }),
+              title: picked && `${picked.name} · ${picked.price}`,
               body: product || !text.trim() ? null : parseInline(text),
               product,
               buttons: (card.buttons ?? []).map((b) => button(b, draft)),

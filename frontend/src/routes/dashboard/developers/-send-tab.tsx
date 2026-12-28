@@ -80,7 +80,7 @@ export function SendTab({ onTokenMade }: { onTokenMade: () => void }) {
 
   useEffect(() => {
     call("/broadcasts/templates")
-      .then((d: { templates: Sendable[] }) => setTemplates(d.templates.filter((t) => t.sendable)))
+      .then((d: { templates: Sendable[] }) => setTemplates(d.templates.filter((t) => t.sendable && !t.variables.products?.min)))
       .catch((e: Error) => setFailed(e.message))
     return () => {
       watch.current = -1

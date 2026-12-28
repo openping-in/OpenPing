@@ -85,6 +85,13 @@ class KeywordTriggerProperties(NextStep):
         return out + self.pause_problems()
 
 
+class OrderTriggerProperties(NextStep):
+    """Runs when a customer sends a cart from the catalog."""
+
+    def problems(self) -> list[str]:
+        return self.pause_problems()
+
+
 def _unknown_variables(text: str) -> list[str]:
     # Whether a step saves vars.* is a question for the whole graph (schemas.FlowGraph.problems).
     return [f"{{{{{name}}}}} isn't a variable you can use" for name in
@@ -840,6 +847,8 @@ class CatalogNode:
     tag: str = ""
     # A trigger that also takes messages without text, like a voice note.
     any_message: bool = False
+    # A trigger that only this kind of message starts, e.g. "order".
+    starts_on: str = ""
     # A plugin's own step: async (properties, FlowWorkflowInput) -> the output port to follow, or
     # None to stop. Runs inside the workflow, so its work belongs in activities (hooks.flow_activities).
     run: Callable[[dict, Any], Awaitable[str | None]] | None = None
@@ -860,6 +869,7 @@ _CATALOG = {**_INTERACTIVE, "tag": "Catalog"}
 
 NODE_CATALOG: dict[str, CatalogNode] = {
     "keyword_trigger": CatalogNode("trigger", "Keyword", KeywordTriggerProperties, group="triggers"),
+    "order_trigger": CatalogNode("trigger", "New order", OrderTriggerProperties, group="triggers", starts_on="order"),
     "send_text": CatalogNode("action", "Text", SendTextProperties, **_SESSION),
     "send_image": CatalogNode("action", "Image", SendImageProperties, **_SESSION),
     "send_video": CatalogNode("action", "Video", SendVideoProperties, **_SESSION),

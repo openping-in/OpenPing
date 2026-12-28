@@ -16,7 +16,7 @@ from app.schemas.broadcasts import BroadcastCreate, BroadcastPreview, BroadcastT
 from app.models.contacts import Contact, phone_digits
 from app.repositories.contacts import ContactRepository
 from app.services.contacts import ContactService
-from app.services import inbox
+from app.services import catalog, inbox
 from app.core.db import engine, get_session
 from app.utils import allowance
 from app.utils.contact_parser import normalize_phone
@@ -250,7 +250,8 @@ class BroadcastService:
                 )
 
         try:
-            components = build_components(template.components, body.variables, contact)
+            variables = await catalog.fill_products(self.repo.session, template.components, body.variables)
+            components = build_components(template.components, variables, contact)
         except MissingValue as error:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)
@@ -402,6 +403,7 @@ class BroadcastService:
         else:
             upload, columns = None, ["name"]
         template = await self._sendable_template(body.template_id, waba_id, body.variables, columns)
+        variables = await catalog.fill_products(self.repo.session, template.components, body.variables)
         if media_outlives_upload(template.components, body.scheduled_at, datetime.now(timezone.utc)):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -450,7 +452,7 @@ class BroadcastService:
             template_name=template.name,
             language=template.language,
             category=template.category,
-            variables=body.variables,
+            variables=variables,
             status="QUEUED",
             run_after=body.scheduled_at or utcnow(),
             upload_id=upload.id,
@@ -542,6 +544,7 @@ class BroadcastService:
 
         try:
             variables = await with_sample_media(template, body.variables)
+            variables = await catalog.fill_products(self.repo.session, template.components, variables)
             components = build_components(template.components, variables, contact)
         except MissingValue as error:
             raise HTTPException(

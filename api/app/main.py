@@ -13,6 +13,7 @@ from app.routers.auth import router as auth_router
 from app.workers import broadcast_consumer
 from app.core import queue as send_queue
 from app.routers.broadcasts import router as broadcasts_router
+from app.routers.catalog import router as catalog_router
 from app.routers.contacts import router as contacts_router
 from app.routers.flows import router as flows_router
 from app.core.db import init_db
@@ -34,6 +35,7 @@ from app.routers.webhooks import router as webhooks_router
 from app.routers.whatsapp import router as whatsapp_router
 
 from app.utils.flow_media import LIMITS as FLOW_LIMITS
+from app.utils.image_convert import UPLOAD_LIMIT as IMAGE_UPLOAD_LIMIT
 from app.utils.inbox_media import LIMITS as INBOX_LIMITS
 from app.routers.inbox import media_router as inbox_media_router, router as inbox_router
 from app.workers import inbox_worker
@@ -72,7 +74,8 @@ plugins.setup()
 app = FastAPI(
     title="OpenPing API", version="2.0.0", lifespan=lifespan, generate_unique_id_function=lambda route: route.name
 )
-app.add_middleware(UploadGuard, limits={"/inbox/media": INBOX_LIMITS, "/flows/media": FLOW_LIMITS})
+app.add_middleware(UploadGuard, limits={"/inbox/media": INBOX_LIMITS, "/flows/media": FLOW_LIMITS,
+                                         "/catalog/images": {"image": IMAGE_UPLOAD_LIMIT}})
 app.add_middleware(AuthenticationMiddleware)
 
 cors_origins = settings.resolved_cors_origins
@@ -87,6 +90,7 @@ if cors_origins:
 
 app.include_router(auth_router)
 app.include_router(broadcasts_router)
+app.include_router(catalog_router)
 app.include_router(contacts_router)
 app.include_router(flows_router)
 app.include_router(send_router)

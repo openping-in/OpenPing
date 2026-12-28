@@ -57,6 +57,12 @@ def _engine():
     return engine
 
 
+def _products(props: dict) -> list[dict]:
+    """The products a catalog step sends, as the thread shows them. The step doesn't keep prices."""
+    picked = [props.get("product"), *(props.get("products") or []), *(p for s in props.get("sections") or [] for p in s.get("products") or [])]
+    return [{"name": p["name"] or p["retailer_id"], "price": ""} for p in picked if p]
+
+
 def _media_slot(content) -> dict | None:
     """The object holding a library-file placeholder, wherever the message nests it."""
     if isinstance(content, dict):
@@ -100,7 +106,8 @@ async def send_session_message(data: SendSessionMessageInput) -> str:
             if media is not None:
                 slot["id"] = await _upload(meta, data, media) if fresh else media.meta_media_id
             # In the thread before it's sent, so the callback data lets even the first status find it.
-            callback = await _inbox(queue_sent, data.phone_number_id, data.to, mid, kind, content)
+            callback = await _inbox(queue_sent, data.phone_number_id, data.to, mid, kind, content,
+                                    products=_products(data.properties) if kind == "interactive" else None)
             try:
                 body = await meta.send(data.to, kind, content, reply_to=data.reply_to, callback_data=callback,
                                        phone_number_id=data.phone_number_id)

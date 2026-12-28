@@ -316,6 +316,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const ICONS: Record<string, string> = {
   keyword_trigger: "M13 3 5 13.5h6l-1 7.5 8-10.5h-6z",
+  order_trigger: "M5 8h14l-1 12H6zM9 8V6.5a3 3 0 0 1 6 0V8",
   send_question: "M12 3.5a8.5 8.5 0 1 1-4.3 15.8L3.5 20.5l1.2-4.2A8.5 8.5 0 0 1 12 3.5zM9.8 9.6a2.3 2.3 0 1 1 3.2 2.1c-.6.3-1 .8-1 1.4v.4M12 16.3h.01",
   send_buttons:
     "M6 4.5h12a2 2 0 0 1 2 2v2a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2a2 2 0 0 1 2-2zM6 13.5h3a2 2 0 0 1 2 2v2a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2a2 2 0 0 1 2-2zM15 13.5h3a2 2 0 0 1 2 2v2a2 2 0 0 1-2 2h-3a2 2 0 0 1-2-2v-2a2 2 0 0 1 2-2z",

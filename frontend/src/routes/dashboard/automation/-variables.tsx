@@ -161,7 +161,7 @@ export function VariablePicker({ value, onInsert }: { value: string; onInsert: (
           <DropdownMenuItem className={item} onSelect={() => put("trigger.text")}>
             <span className="flex flex-col">
               <span>Message that started the flow</span>
-              <span className="text-[11px] text-[var(--op-muted)]">What they wrote to trigger it</span>
+              <span className="text-[11px] text-[var(--op-muted)]">What they wrote, or their order’s items and total</span>
             </span>
           </DropdownMenuItem>
           <DropdownMenuSeparator className="mx-1 my-1 bg-[var(--op-line-2)]" />

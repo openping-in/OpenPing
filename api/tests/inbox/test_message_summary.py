@@ -10,6 +10,8 @@ assert summary({"type": "unsupported", "unsupported": {"type": "poll_creation"}}
 # Older API versions send only the error, with no inner type.
 assert summary({"type": "unsupported", "errors": [{"code": 131051}]}) == "Message (can't be shown here)"
 assert summary({"type": "document", "document": {"filename": "a.doc"}}) == "a.doc"
+assert summary({"type": "order", "order": {"product_items": [{"product_retailer_id": "a"}]}}) == "Order: 1 product"
+assert summary({"type": "order", "order": {}}) == "Order: 0 products"
 
 # Sent messages keep the parts WhatsApp shows around the body.
 hello = {"header": {"format": "TEXT", "text": "Hello {{1}}"}, "body": {"text": "Hi {{1}}"},

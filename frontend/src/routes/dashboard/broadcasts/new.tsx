@@ -17,6 +17,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { API } from "@/lib/api";
+import { type Product, type ProductLimits, productsHint, productsMissing } from "@/lib/catalog";
 import { formatError } from "@/lib/api-error";
 import { ClockTimePicker } from "@/components/clock-time-picker";
 import { MEDIA_DAYS_AHEAD, dayOptions, mediaScheduleLimit, timeOptions } from "@/lib/schedule-options";
@@ -26,6 +27,7 @@ import { TemplatePreview } from "@/components/template-preview";
 import { LocationPaste } from "@/components/location-paste";
 import { Extra, MEDIA_SIZE_NOTE, Note, Required, Switch, field, hintCls } from "../templates/-form-parts";
 import { ImportContacts } from "../contacts/-import-contacts";
+import { ProductPicker } from "../inbox/-products";
 import { CampaignSummary, StillNeeded, useSendingNumber } from "./-campaign-review";
 import { Button } from "@/components/ui/button";
 import {
@@ -54,10 +56,12 @@ export const Route = createFileRoute("/dashboard/broadcasts/new")({
 
 // Use API-declared variables so placeholder rules stay in the backend.
 type RequiredVariables = {
+  products: ProductLimits;
   parameter_format: "POSITIONAL" | "NAMED";
   header: { format: string | null; tokens: string[]; media: boolean; sample: boolean; location: boolean };
   body: { tokens: string[] };
-  buttons: { index: number; type: string; label: string; url?: string; default?: string }[];
+  // A carousel card's button is "card0.1".
+  buttons: { index: number | string; type: string; label: string; url?: string; default?: string }[];
   contact_fields: string[];
 };
 
@@ -323,6 +327,7 @@ function NewBroadcastPage() {
   const [requestKey] = useState(() => `${Date.now()}-${Math.random().toString(36).slice(2)}`);
   const [body, setBody] = useState<Record<string, string>>({});
   const [buttons, setButtons] = useState<Record<string, string>>({});
+  const [products, setProducts] = useState<Product[]>([]);
 
   const { contacts: picked, template: preset } = Route.useSearch();
   const pickedIds = (picked ?? "").split(",").filter((id) => /^[0-9a-f-]{36}$/i.test(id));
@@ -419,6 +424,7 @@ function NewBroadcastPage() {
     // Clear variable mappings on template changes so obsolete tokens cannot carry over.
     setHeader({});
     setBody({});
+    setProducts([]);
     const picked = templates.find((t) => String(t.id) === next);
     setButtons(
       Object.fromEntries(
@@ -442,8 +448,10 @@ function NewBroadcastPage() {
     ]),
   ];
 
+  const missingProducts = productsMissing(required?.products, products.length);
   const missing = [
     ...(required ? missingValues(required, { header, body, buttons }) : []),
+    ...(missingProducts ? [missingProducts] : []),
   ];
 
   // Over the full daily limit, waiting never helps: only "send what fits" is allowed. Over
@@ -460,11 +468,12 @@ function NewBroadcastPage() {
   const scheduleLimit = hasMedia ? mediaScheduleLimit(new Date()) : undefined;
   const scheduledDate = sendLater && scheduleDay && scheduleTime ? new Date(`${scheduleDay}T${scheduleTime}`) : null;
   const scheduleInPast = !!scheduledDate && scheduledDate <= new Date();
-  const variables = { header, body, buttons };
+  const variables = { header, body, buttons, ...(products.length ? { products: { ids: products.map((p) => p.id) } } : {}) };
   const previewValues = {
     header: forPreview(header),
     body: forPreview(body),
-    media: { url: mediaPreview, name: header.filename },
+    media: { url: mediaPreview || products[0]?.image_link || "", name: header.filename },
+    products,
   };
 
   // What each step still needs, so a disabled button always says why.
@@ -915,6 +924,16 @@ function NewBroadcastPage() {
           </div>
         ) : null}
 
+        {required?.products ? (
+          <div className="grid gap-2">
+            <Label>{required.products.min === 0 ? "Cover product (optional)" : required.products.max === 1 ? "Product to send" : "Products to send"}</Label>
+            <ProductPicker picked={products} max={required.products.max} disabled={sending || testing} onChange={setProducts} />
+            <p className={`m-0 ${hintCls}`}>
+              {productsHint(required.products)}
+            </p>
+          </div>
+        ) : null}
+
         {required?.header.location ? (
           <div className="grid gap-1.5">
             <Label>Location</Label>
@@ -966,7 +985,7 @@ function NewBroadcastPage() {
             {required?.buttons.map((button) => (
               <VariableInput
                 key={`btn-${button.index}`}
-                label={button.label || `Button ${button.index + 1}`}
+                label={button.label || `Button ${Number(button.index) + 1}`}
                 hint={
                   button.type === "URL"
                     ? `Goes at the end of ${button.url?.replace(/\{\{.*\}\}$/, "")}`
@@ -997,7 +1016,7 @@ function NewBroadcastPage() {
         <CampaignSummary
           rows={[
             ["Who", recipients, recipientsNote],
-            ["Message", template?.name ?? "No template chosen"],
+            ["Message", template?.name ?? "No template chosen", products.length ? `With ${products.map((p) => p.name).join(", ")}` : undefined],
             ["When", sendTime ?? (sendLater ? "Pick a day and time below" : "As soon as you confirm"), overAllowance && onLimit === "wait" ? "Waits until your daily limit has room for everyone" : undefined],
             ["From", from || "Your connected WhatsApp number"],
           ]}

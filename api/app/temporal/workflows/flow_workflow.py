@@ -116,6 +116,8 @@ class FlowWorkflow:
                 **ACTIVITY_OPTIONS,
             )
             return "out" if matched else None
+        if node["type"] == "order_trigger":
+            return "out"  # only an order starts these runs (flow_trigger)
         if (run := NODE_CATALOG[node["type"]].run) is not None:
             return await run(props, data)
         if NODE_CATALOG[node["type"]].group == "templates":

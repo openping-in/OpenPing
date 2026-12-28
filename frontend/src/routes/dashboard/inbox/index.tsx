@@ -1,6 +1,6 @@
 import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import { ArrowDown, Check, CheckCheck, ChevronDown, CircleAlert, Clock, Download, ExternalLink, FileText, LoaderCircle, Mail, MapPin, Megaphone, MessageCircle, Paperclip, Phone, Reply, Search, Send, X } from "lucide-react";
+import { ArrowDown, Check, CheckCheck, ChevronDown, CircleAlert, Clock, Download, ExternalLink, FileText, LoaderCircle, Mail, MapPin, Megaphone, MessageCircle, Paperclip, Phone, Reply, Search, Send, ShoppingBag, X } from "lucide-react";
 import { Dialog, Popover } from "radix-ui";
 import { API } from "@/lib/api";
 import { connectInboxLive, type InboxLiveState } from "@/lib/inbox-live";
@@ -9,6 +9,8 @@ import { Avatar, Skeleton, SkeletonRows, confirmAction } from "@/components/op";
 import { TemplatePreview } from "@/components/template-preview";
 import { ContactButton, ContactPanel } from "@/ext/inbox";
 import { CONTACTS_LABEL } from "@/ext/shell";
+import { type Product, type ProductLimits, productsHint, productsMissing } from "@/lib/catalog";
+import { type Order, OrderCard, ProductPicker, type SentProduct, SentProducts } from "./-products";
 
 export const Route = createFileRoute("/dashboard/inbox/")({
   // ?c=<conversation id> opens that chat, e.g. from Message on the Contacts page.
@@ -26,7 +28,8 @@ type Message = {
   wamid: string | null; state: string | null;
   content: { type: string; text: string; reply_to?: string; raw?: Record<string, unknown>; request?: Record<string, unknown>;
     // A template or buttons message: the parts WhatsApp shows around the body.
-    parts?: { header?: string; footer?: string; buttons?: string[] } };
+    parts?: { header?: string; footer?: string; buttons?: string[] };
+    products?: SentProduct[] };
   event?: { error?: unknown; response?: { error?: unknown } };
   resent?: boolean;
   resendable?: boolean;
@@ -43,10 +46,11 @@ type Thread = { conversation: Conversation; messages: Message[]; broadcasts: Bro
 type Template = {
   id: string; name: string; language: string; category: string; sendable: boolean; reason: string | null;
   components: TemplateComponents | null;
-  variables: { header: { tokens: string[]; media: boolean; location: boolean }; body: { tokens: string[] }; buttons: { index: number; label: string }[] };
+  variables: { products: ProductLimits; header: { tokens: string[]; media: boolean; location: boolean }; body: { tokens: string[] }; buttons: { index: number | string; label: string }[] };
 };
-type Values = { header: Record<string, string>; body: Record<string, string>; buttons: Record<string, string> };
-const NO_VALUES: Values = { header: {}, body: {}, buttons: {} };
+type Values = { header: Record<string, string>; body: Record<string, string>; buttons: Record<string, string>; products: Product[] };
+type Section = "header" | "body" | "buttons";
+const NO_VALUES: Values = { header: {}, body: {}, buttons: {}, products: [] };
 const INBOX_CHANGED = "app:inbox-changed";
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -257,6 +261,8 @@ function Inbox() {
   const [uploading, setUploading] = useState(false);
   const [starting, setStarting] = useState(false);
   const [pickTemplate, setPickTemplate] = useState(false);
+  // null: a plain reply. A list, even an empty one: choosing products to send.
+  const [products, setProducts] = useState<Product[] | null>(null);
   const threadRef = useRef<Thread | null>(null);
   const selectedRef = useRef(selected);
   const [liveState, setLiveState] = useState<InboxLiveState>("connecting");
@@ -356,7 +362,7 @@ function Inbox() {
   function selectConversation(cid: string | null) {
     selectedRef.current = cid;
     threadRef.current = null;
-    setThread(null); setThreadError(""); setSendError(""); setQuote(null); setAsset(null); setTemplateId(""); setValues(NO_VALUES); setPickTemplate(false); setAtBottom(true);
+    setThread(null); setThreadError(""); setSendError(""); setQuote(null); setAsset(null); setTemplateId(""); setValues(NO_VALUES); setPickTemplate(false); setProducts(null); setAtBottom(true);
     setDraft(cid ? drafts.current.get(cid) ?? "" : "");
     setSelected(cid);
   }
@@ -391,7 +397,8 @@ function Inbox() {
       const body: Record<string, unknown> = reaction !== undefined
         ? { type: "reaction", reply_to: resend?.id, emoji: reaction }
         : resend ? { ...resend.content.request, resend_of: resend.id }
-        : templateId ? { type: "template", template_id: templateId, variables: values, reply_to: quote?.id }
+        : templateId ? { type: "template", template_id: templateId, variables: { ...values, products: values.products.length ? { ids: values.products.map((p) => p.id) } : undefined }, reply_to: quote?.id }
+        : products?.length ? { type: "product", product_ids: products.map((p) => p.id), text: draft, reply_to: quote?.id }
         : asset ? { type: asset.kind, asset_id: asset.id, text: draft, reply_to: quote?.id }
         : { type: "text", text: draft, reply_to: quote?.id };
       // A FAILED reply never reached Meta, so only UNKNOWN carries duplicate risk.
@@ -400,7 +407,7 @@ function Inbox() {
       // Resends and reactions don't come from the composer, so the agent's draft stays.
       if (!resend) {
         drafts.current.delete(cid);
-        if (selectedRef.current === cid) { setDraft(""); setQuote(null); setAsset(null); setTemplateId(""); setValues(NO_VALUES); setPickTemplate(false); }
+        if (selectedRef.current === cid) { setDraft(""); setQuote(null); setAsset(null); setTemplateId(""); setValues(NO_VALUES); setPickTemplate(false); setProducts(null); }
       }
       window.dispatchEvent(new Event(INBOX_CHANGED));
     } catch (e) {
@@ -428,8 +435,8 @@ function Inbox() {
   const template = templates.find((t) => String(t.id) === templateId);
   const templateReady = !!template && missingValues(template, values).length === 0;
   // Files only go with a free-form reply: not with a template, and not outside the 24-hour window.
-  const attachOff = !thread?.conversation.can_reply || !!templateId;
-  const canSend = thread && !sending && !uploading && thread.conversation.phone && (templateId ? templateReady : thread.conversation.can_reply && (draft.trim() || asset));
+  const attachOff = !thread?.conversation.can_reply || !!templateId || !!products;
+  const canSend = thread && !sending && !uploading && thread.conversation.phone && (templateId ? templateReady : thread.conversation.can_reply && (products ? products.length > 0 && draft.length <= 1024 : draft.trim() || asset));
 
   return <div className="flex h-[calc(100dvh-150px)] min-h-[560px] gap-3 p-3.5 md:h-[calc(100dvh-88px)]">
     <section aria-label="Conversations" className={`${panel} ${selected ? "hidden lg:flex" : "flex"} w-full flex-none lg:w-[310px]`}>
@@ -521,12 +528,15 @@ function Inbox() {
             required={!thread.conversation.can_reply}
             onPick={(id) => { setTemplateId(id); setValues(NO_VALUES); }}
             onChange={(section, key, value) => setValues((v) => ({ ...v, [section]: { ...v[section], [key]: value } }))}
+            onProducts={(picked) => setValues((v) => ({ ...v, products: picked }))}
             onClose={() => { setTemplateId(""); setValues(NO_VALUES); setPickTemplate(false); }}
           />}
+          {products && thread.conversation.can_reply && <ProductPicker picked={products} disabled={sending} onChange={setProducts} onClose={() => setProducts(null)} />}
           <div className="flex items-end gap-1">
-            {thread.conversation.media_enabled && <label className={`flex size-10 flex-none items-center justify-center rounded-full ${attachOff ? "cursor-default opacity-40" : "cursor-pointer hover:bg-[var(--wa-code)]"} ${uploading ? "animate-pulse" : ""}`} title={uploading ? "Uploading…" : templateId ? "Attachments can't be sent with a template" : !thread.conversation.can_reply ? "Attachments need an open reply window" : "Attach file"}><input type="file" className="sr-only" disabled={attachOff || uploading || sending} onChange={(e) => { const file = e.target.files?.[0]; if (file) void attach(file); e.target.value = ""; }} /><span className="sr-only">Attach file</span><Paperclip size={21} className="text-[var(--wa-muted)]" /></label>}
-            <button type="button" aria-label="Use a template" aria-pressed={pickTemplate || !!templateId} onClick={() => { if (pickTemplate || templateId) { setTemplateId(""); setValues(NO_VALUES); setPickTemplate(false); } else setPickTemplate(true); }} className={`flex size-10 flex-none cursor-pointer items-center justify-center rounded-full border-0 ${pickTemplate || templateId ? "bg-[var(--wa-code)]" : "bg-transparent hover:bg-[var(--wa-code)]"}`}><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke={pickTemplate || templateId ? "var(--wa-send)" : "var(--wa-muted)"} strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M7.5 3.5h9a3 3 0 0 1 3 3v11a3 3 0 0 1-3 3h-9a3 3 0 0 1-3-3v-11a3 3 0 0 1 3-3zM8.5 8.5h7M8.5 12h7M8.5 15.5h4" /></svg></button>
-            {templateId ? <span className="flex min-h-10 flex-1 items-center rounded-[20px] bg-[var(--wa-input)] px-4 text-[14.5px] text-[var(--wa-muted)]">{templateReady ? "Template ready to send" : "Fill in the template values above"}</span> : !thread.conversation.can_reply ? <span className="flex min-h-10 flex-1 items-center rounded-[20px] bg-[var(--wa-input)] px-4 text-[14.5px] text-[var(--wa-muted)]">Choose a template above to message them</span> : <textarea aria-label="Reply text" placeholder="Type a message" rows={1} maxLength={4096} value={draft} disabled={sending} onChange={(e) => { setDraft(e.target.value); if (selected) drafts.current.set(selected, e.target.value); }} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && canSend) { e.preventDefault(); void submit(); } }} className="max-h-32 min-h-10 min-w-0 flex-1 resize-none border-0 rounded-[20px] bg-[var(--wa-input)] px-4 text-[14.5px] text-[var(--wa-ink)] py-[9px] leading-[22px] outline-none placeholder:text-[var(--wa-muted)] [field-sizing:content]" />}
+            {thread.conversation.media_enabled && <label className={`flex size-10 flex-none items-center justify-center rounded-full ${attachOff ? "cursor-default opacity-40" : "cursor-pointer hover:bg-[var(--wa-code)]"} ${uploading ? "animate-pulse" : ""}`} title={uploading ? "Uploading…" : templateId ? "Attachments can't be sent with a template" : products ? "Attachments can't be sent with products" : !thread.conversation.can_reply ? "Attachments need an open reply window" : "Attach file"}><input type="file" className="sr-only" disabled={attachOff || uploading || sending} onChange={(e) => { const file = e.target.files?.[0]; if (file) void attach(file); e.target.value = ""; }} /><span className="sr-only">Attach file</span><Paperclip size={21} className="text-[var(--wa-muted)]" /></label>}
+            <button type="button" aria-label="Use a template" aria-pressed={pickTemplate || !!templateId} onClick={() => { if (pickTemplate || templateId) { setTemplateId(""); setValues(NO_VALUES); setPickTemplate(false); } else { setPickTemplate(true); setProducts(null); } }} className={`flex size-10 flex-none cursor-pointer items-center justify-center rounded-full border-0 ${pickTemplate || templateId ? "bg-[var(--wa-code)]" : "bg-transparent hover:bg-[var(--wa-code)]"}`}><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke={pickTemplate || templateId ? "var(--wa-send)" : "var(--wa-muted)"} strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M7.5 3.5h9a3 3 0 0 1 3 3v11a3 3 0 0 1-3 3h-9a3 3 0 0 1-3-3v-11a3 3 0 0 1 3-3zM8.5 8.5h7M8.5 12h7M8.5 15.5h4" /></svg></button>
+            {thread.conversation.can_reply && <button type="button" aria-label="Send products" title={asset ? "Products can't be sent with an attachment" : "Send products"} aria-pressed={!!products} disabled={!!asset || uploading} onClick={() => { if (products) setProducts(null); else { setProducts([]); setTemplateId(""); setValues(NO_VALUES); setPickTemplate(false); } }} className={`flex size-10 flex-none cursor-pointer items-center justify-center rounded-full border-0 disabled:cursor-default disabled:opacity-40 ${products ? "bg-[var(--wa-code)] text-[var(--wa-send)]" : "bg-transparent text-[var(--wa-muted)] hover:bg-[var(--wa-code)]"}`}><ShoppingBag size={20} strokeWidth={1.8} /></button>}
+            {templateId ? <span className="flex min-h-10 flex-1 items-center rounded-[20px] bg-[var(--wa-input)] px-4 text-[14.5px] text-[var(--wa-muted)]">{templateReady ? "Template ready to send" : "Fill in the template values above"}</span> : !thread.conversation.can_reply ? <span className="flex min-h-10 flex-1 items-center rounded-[20px] bg-[var(--wa-input)] px-4 text-[14.5px] text-[var(--wa-muted)]">Choose a template above to message them</span> : <textarea aria-label="Reply text" placeholder={products ? "Add a message (optional)" : "Type a message"} rows={1} maxLength={4096} value={draft} disabled={sending} onChange={(e) => { setDraft(e.target.value); if (selected) drafts.current.set(selected, e.target.value); }} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && canSend) { e.preventDefault(); void submit(); } }} className="max-h-32 min-h-10 min-w-0 flex-1 resize-none border-0 rounded-[20px] bg-[var(--wa-input)] px-4 text-[14.5px] text-[var(--wa-ink)] py-[9px] leading-[22px] outline-none placeholder:text-[var(--wa-muted)] [field-sizing:content]" />}
             <button type="button" aria-label={sending ? "Sending" : "Send"} disabled={!canSend} onClick={() => { void submit(); }} className="ml-1 flex size-10 flex-none cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--wa-send)] disabled:cursor-default disabled:opacity-40">{sending ? <LoaderCircle size={18} className="animate-spin text-white" /> : <Send size={18} className="text-white" />}</button>
           </div>
         </div>}
@@ -577,23 +587,27 @@ function Bubble({ m, first }: { m: Message; first: boolean }) {
   const location = m.content.type === "location" && m.content.raw?.location;
   const contacts = m.content.type === "contacts" && Array.isArray(m.content.raw?.contacts);
   const unsupported = m.content.type === "unsupported";
-  const text = location || contacts || unsupported ? "" : bubbleText(m);
+  const order = m.content.type === "order" && (m.content.raw?.order as Order | undefined);
+  const products = m.content.products ?? [];
+  const text = location || contacts || unsupported || order ? "" : bubbleText(m);
   const flush = !!location || (!!ready && ready !== "sticker");
   const overPicture = !text && (ready === "image" || ready === "sticker");
   const stamp = <Stamp at={m.provider_at ?? m.created_at} state={out ? m.state : undefined} />;
   const { header, footer, buttons = [] } = m.content.parts ?? {};
-  // Buttons sit under the time, so it can't float over the last line.
-  const inline = !!text && !buttons.length;
+  // Buttons and products are blocks of their own, so the time can't float over the last line.
+  const inline = !!text && !buttons.length && !products.length;
   return <article className={ready === "sticker" && !text ? "relative" : `${bubble(out, first)} ${flush ? "p-1" : "px-2 py-1.5"}`}>
     {m.quote && <blockquote className="m-0 mb-1 rounded-md border-l-4 border-[var(--wa-action)] bg-[var(--wa-code)] px-2 py-1 text-[13px] leading-[18px]">{m.quote.text}</blockquote>}
     {m.content.reply_to && !m.quote && <p className="m-0 mb-1 text-xs text-[var(--wa-muted)]">Quoted reply</p>}
     {location ? <LocationCard location={m.content.raw!.location as Place} />
       : contacts ? <ContactCards contacts={m.content.raw!.contacts as SharedContact[]} />
-      : unsupported ? <UnsupportedNote raw={m.content.raw} /> : null}
+      : unsupported ? <UnsupportedNote raw={m.content.raw} />
+      : order ? <OrderCard order={order} /> : null}
     {m.media && <Attachment media={m.media} />}
     {header && <p className="m-0 mb-1 font-semibold break-words">{header}</p>}
     {text && <p className={`m-0 break-words whitespace-pre-wrap ${flush ? "px-1 pt-1 pb-0.5" : ""}`}>{text}{inline && !footer && <span aria-hidden="true" className={`inline-block h-3 ${out ? "w-[74px]" : "w-[54px]"}`} />}</p>}
     {footer && <p className="m-0 mt-1 text-[12.5px] break-words text-[var(--wa-muted)]">{footer}{inline && <span aria-hidden="true" className={`inline-block h-3 ${out ? "w-[74px]" : "w-[54px]"}`} />}</p>}
+    {products.length > 0 && <SentProducts products={products} />}
     {inline ? <span className={`absolute text-[var(--wa-muted)] ${flush ? "right-2 bottom-1.5" : "right-2 bottom-1"}`}>{stamp}</span>
       : overPicture ? <span className="absolute right-2 bottom-2 rounded bg-black/50 px-1.5 py-1 text-white">{stamp}</span>
       : <div className="mt-1 flex justify-end px-1 text-[var(--wa-muted)]">{stamp}</div>}
@@ -638,6 +652,7 @@ function missingValues(t: Template, v: Values) {
     ...t.variables.header.tokens.filter((k) => !v.header[k]?.trim()),
     ...t.variables.body.tokens.filter((k) => !v.body[k]?.trim()),
     ...t.variables.buttons.filter((b) => !v.buttons[String(b.index)]?.trim()).map((b) => b.label),
+    ...[productsMissing(t.variables.products, v.products.length)].filter((x) => x !== null),
   ];
 }
 
@@ -651,17 +666,17 @@ function CategoryChip({ category }: { category: string }) {
   return <span className={`flex-none rounded-full px-2 py-px text-[11px] font-semibold ${CATEGORY_CHIP[category] ?? "bg-[var(--op-chip)] text-[var(--op-muted)]"}`}>{category.charAt(0) + category.slice(1).toLowerCase()}</span>;
 }
 
-function TemplatePicker({ templates, template, values, disabled, required, onPick, onChange, onClose }: {
+function TemplatePicker({ templates, template, values, disabled, required, onPick, onChange, onProducts, onClose }: {
   templates: Template[]; template?: Template; values: Values; disabled: boolean; required: boolean;
-  onPick: (id: string) => void; onChange: (section: keyof Values, key: string, value: string) => void; onClose: () => void;
+  onPick: (id: string) => void; onChange: (section: Section, key: string, value: string) => void; onProducts: (picked: Product[]) => void; onClose: () => void;
 }) {
   const [open, setOpen] = useState(!template && !required); // opened by hand from the composer: show the list straight away
   const [query, setQuery] = useState("");
   const field = "min-h-9 w-full rounded-xl border border-[var(--op-line-3)] bg-[var(--op-card)] px-3 text-[13px] text-[var(--op-ink)] outline-none placeholder:text-[var(--op-muted-2)] focus:border-[#E8A57E] focus:shadow-[0_0_0_4px_rgba(226,86,15,0.12)]";
-  const inputs: { section: keyof Values; key: string; label: string; hint: string }[] = template ? [
+  const inputs: { section: Section; key: string; label: string; hint: string }[] = template ? [
     ...template.variables.header.tokens.map((k) => ({ section: "header" as const, key: k, label: /^\d+$/.test(k) ? `Header value ${k}` : pretty(k), hint: `{{${k}}} in the header` })),
     ...template.variables.body.tokens.map((k) => ({ section: "body" as const, key: k, label: /^\d+$/.test(k) ? `Value ${k}` : pretty(k), hint: `{{${k}}} in the message` })),
-    ...template.variables.buttons.map((b) => ({ section: "buttons" as const, key: String(b.index), label: b.label || `Button ${b.index + 1}`, hint: "Button value" })),
+    ...template.variables.buttons.map((b) => ({ section: "buttons" as const, key: String(b.index), label: b.label || `Button ${Number(b.index) + 1}`, hint: "Button value" })),
   ] : [];
   const q = query.trim().toLowerCase();
   const shown = q ? templates.filter((t) => t.name.toLowerCase().includes(q) || pretty(t.name).toLowerCase().includes(q) || t.category.toLowerCase().includes(q)) : templates;
@@ -709,12 +724,16 @@ function TemplatePicker({ templates, template, values, disabled, required, onPic
       {!required && <button type="button" onClick={onClose} aria-label="Back to a plain reply" className="flex size-9 flex-none cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-[var(--op-muted)] hover:bg-[var(--op-chip)]"><X size={16} /></button>}
     </div>
     {required && !template && <p className="m-0 flex items-center gap-2 rounded-xl bg-[var(--op-warn-bg)] px-3 py-2 text-xs text-[var(--op-warn)] shadow-[inset_0_0_0_1px_var(--op-warn-line)]"><Clock size={14} className="flex-none" />Their last message was over 24 hours ago, so WhatsApp only allows an approved template.</p>}
-    {template && <div className={`grid gap-3 ${inputs.length ? "md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]" : ""}`}>
+    {template && <div className={`grid gap-3 ${inputs.length || template.variables.products ? "md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]" : ""}`}>
       <div className="max-h-64 overflow-y-auto rounded-2xl">
-        <TemplatePreview components={template.components} values={{ header: values.header, body: values.body }} />
+        <TemplatePreview components={template.components} values={{ header: values.header, body: values.body, media: { url: values.products[0]?.image_link }, products: values.products }} />
       </div>
-      {inputs.length > 0 && <div className="flex flex-col gap-2.5">
-        <p className="m-0 text-[12px] font-semibold text-[var(--op-ink-3)]">Fill in the values</p>
+      {(inputs.length > 0 || template.variables.products) && <div className="flex flex-col gap-2.5">
+        {template.variables.products && <>
+          <ProductPicker key={template.id} picked={values.products} max={template.variables.products.max} disabled={disabled} onChange={onProducts} />
+          <p className="m-0 text-xs text-[var(--op-muted)]">{productsHint(template.variables.products)}</p>
+        </>}
+        {inputs.length > 0 && <p className="m-0 text-[12px] font-semibold text-[var(--op-ink-3)]">Fill in the values</p>}
         {inputs.map((x) => <label key={`${x.section}-${x.key}`} className="flex flex-col gap-1 text-[12px] font-medium text-[var(--op-ink-2)]">
           {x.label}
           <input value={values[x.section][x.key] ?? ""} placeholder={x.hint} disabled={disabled} onChange={(e) => onChange(x.section, x.key, e.target.value)} className={field} />
