@@ -1,6 +1,7 @@
 // Settings for interactive steps. Fields and limits are the WhatsApp Cloud API's for each type
 // (the API checks them again in node_catalog.py). Steps that wait for a reply get a port per
 // expected answer, plus "Other reply" and "No reply".
+import { Link } from "@tanstack/react-router"
 import { useContext, useEffect, useRef, useState } from "react"
 
 import { Dropdown } from "@/components/ui/dropdown"
@@ -675,7 +676,7 @@ export function CatalogSelect({ value, onChange }: { value: string; onChange: (i
   }, [catalogs, value, onChange])
   if (error) return <Note warn>{error}</Note>
   if (catalogs?.length === 0) {
-    return <Note warn>No catalog is connected to this WhatsApp account. Connect one in Commerce Manager, or in WhatsApp Manager → Catalog.</Note>
+    return <Note warn>No catalog is connected to this WhatsApp account. Connect one in <Link to="/dashboard/catalog" className="font-semibold text-[var(--op-rust)]">Catalog</Link>.</Note>
   }
   return (
     <div className="flex flex-col gap-1.5">
@@ -733,7 +734,7 @@ export function ProductPicker({ catalogId, picked, onChange, max, name }: {
       <div className="flex max-h-[220px] flex-col gap-1 overflow-y-auto">
         {products === null && !error && <span className={hint}>Loading products…</span>}
         {error && <span className="text-[11px] text-[var(--op-warn)]">{error}</span>}
-        {products?.length === 0 && <span className={hint}>No products match.</span>}
+        {products?.length === 0 && <span className={hint}>{query ? "No products match." : <>No products yet. Add them in <Link to="/dashboard/catalog" className="font-semibold text-[var(--op-rust)]">Catalog</Link>.</>}</span>}
         {products?.map((p) => {
           const on = has(p.retailer_id)
           return (

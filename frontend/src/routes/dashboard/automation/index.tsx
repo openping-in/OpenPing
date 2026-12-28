@@ -61,7 +61,7 @@ function Automation() {
             <thead className="text-xs text-[var(--op-muted)]">
               <tr>
                 <th className={th}>Flow</th>
-                <th className={th}>Keywords</th>
+                <th className={th}>Starts when</th>
                 <th className={th}>Status</th>
                 <th className={th}>Updated</th>
                 <th className={th}><span className="sr-only">Actions</span></th>
@@ -71,6 +71,7 @@ function Automation() {
               {flows.map((f) => {
                 const trigger = f.graph.nodes.find((n) => n.type === "keyword_trigger")
                 const keywords = (trigger?.properties as KeywordProps | undefined)?.keywords ?? []
+                const onOrder = f.graph.nodes.some((n) => n.type === "order_trigger")
                 const steps = f.graph.nodes.length - 1
                 return (
                   <tr key={f.id} className="hover:bg-[var(--op-panel-2)]">
@@ -86,7 +87,7 @@ function Automation() {
                           <span key={k} className="rounded-full bg-[var(--op-peach-2)] px-2 py-px text-xs font-semibold text-[var(--op-rust-2)] shadow-[inset_0_0_0_1px_var(--op-peach-line-2)]">{k}</span>
                         ))}
                         {keywords.length > 4 && <span className="text-xs text-[var(--op-muted)]">+{keywords.length - 4}</span>}
-                        {!keywords.length && <span className="text-xs text-[var(--op-muted)]">None yet</span>}
+                        {onOrder ? <span className="text-xs">New order</span> : !keywords.length && <span className="text-xs text-[var(--op-muted)]">No keywords yet</span>}
                       </div>
                     </td>
                     <td className={td}>

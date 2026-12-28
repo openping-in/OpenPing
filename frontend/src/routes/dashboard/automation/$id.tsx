@@ -113,9 +113,18 @@ function FlowBuilder() {
     setDirty(true)
   }
 
+  // A flow has one trigger: picking another replaces it in place, keeping what it leads to.
+  const switchTrigger = (type: string) => {
+    const old = graph.nodes.find((n) => catalog[n.type]?.kind === "trigger")
+    if (!old || old.type === type) return
+    edit({ ...graph, nodes: graph.nodes.map((n) => (n.id === old.id ? { ...n, type, properties: structuredClone(catalog[type].defaults) } : n)) })
+    setSelection({ node: old.id, edge: null })
+  }
+
   const addStep = (type: string, at?: { x: number; y: number }) => {
     const entry = catalog[type]
-    if (!entry || entry.kind === "trigger") return
+    if (!entry) return
+    if (entry.kind === "trigger") return switchTrigger(type)
     const lowest = graph.nodes.reduce((a, n) => (n.position.y > a.position.y ? n : a), graph.nodes[0])
     // Far enough below the lowest card to clear its port labels.
     const position = at ?? { x: lowest?.position.x ?? 0, y: (lowest?.position.y ?? 0) + 260 }
@@ -278,9 +287,20 @@ function FlowBuilder() {
         <aside aria-label="Steps library" className="flex w-[220px] flex-none flex-col gap-0.5 overflow-y-auto rounded-[22px] border border-[var(--op-line)] bg-[var(--op-card)] px-2.5 py-3.5">
           <div className="op-display px-2 pt-0.5 pb-2.5 text-base font-semibold tracking-[-0.02em]">Steps</div>
           <PaletteGroup title="Triggers" count={group("triggers").length}>
-            {group("triggers").map(([type, c]) => (
-              <PaletteItem key={type} type={type} entry={c} tag="In use" hint="A flow has exactly one trigger" disabled />
-            ))}
+            {group("triggers").map(([type, c]) => {
+              const inUse = graph.nodes.some((n) => n.type === type)
+              return (
+                <PaletteItem
+                  key={type}
+                  type={type}
+                  entry={c}
+                  tag={inUse ? "In use" : undefined}
+                  hint={inUse ? "A flow has exactly one trigger" : `${TRIGGER_HINTS[type] ?? c.label}. Click to use it instead of the current trigger`}
+                  disabled={inUse}
+                  onAdd={() => addStep(type)}
+                />
+              )
+            })}
           </PaletteGroup>
           <PaletteGroup title="Messages" count={group("messages").length}>
             {group("messages").map(([type, c]) => (
@@ -361,6 +381,11 @@ function FlowBuilder() {
       </div>
     </div>
   )
+}
+
+const TRIGGER_HINTS: Record<string, string> = {
+  keyword_trigger: "Runs when a message matches a keyword",
+  order_trigger: "Runs when a customer sends an order from your catalog",
 }
 
 const MESSAGE_HINTS: Record<string, string> = {

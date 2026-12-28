@@ -38,6 +38,15 @@ export function Inspector({ node, catalog, templates, problems, media, onMedia, 
         {node?.type === "keyword_trigger" && (
           <KeywordPanel props={node.properties as KeywordProps} onChange={onChange} />
         )}
+        {node?.type === "order_trigger" && (
+          <>
+            <Heading kicker="Trigger" title="New order" icon={ICONS.order_trigger} hero />
+            <p className="m-0 text-sm leading-relaxed text-[var(--op-muted)]">
+              Runs each time a customer sends an order from your catalog. To say what they ordered, insert “Message that started the flow”: it reads like “3 items, 1500.00 INR”.
+            </p>
+            <NextStep props={node.properties} set={(patch) => onChange({ ...node.properties, ...patch })} trigger />
+          </>
+        )}
         {node && catalog[node.type]?.group === "templates" && (
           <TemplatePanel
             key={node.id}

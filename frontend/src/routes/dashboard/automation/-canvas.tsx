@@ -609,6 +609,11 @@ function NodeBody({ node, trigger, catalog, templates, media, problem }: {
     chips = p.keywords.length > 6 ? [...p.keywords.slice(0, 6), `+${p.keywords.length - 6}`] : p.keywords
     meta = [MODE_LABEL[p.match_mode], p.match_mode !== "regex" && p.whole_words && "whole word", p.pause && `then pauses ${pauseText(p.pause)}`]
       .filter(Boolean).join(" · ")
+  } else if (node.type === "order_trigger") {
+    const { pause } = node.properties as Pick<KeywordProps, "pause">
+    kicker = "Trigger · Catalog"
+    title = "New order"
+    if (pause) meta = `Then pauses ${pauseText(pause)}`
   } else if (catalog[node.type]?.group === "templates") {
     const p = node.properties as TemplateProps
     const t = findTemplate(templates, p)
