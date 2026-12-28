@@ -111,6 +111,41 @@ async def writing():
         raise AssertionError(f"accepted {wrong}")
 
 
+async def importing():
+    def read(text, name="p.csv"):
+        async def chunks():
+            yield text.encode()
+        return catalog.read_file(chunks(), name)
+
+    async def wrong(text):
+        try:
+            await read(text)
+        except catalog.upload_reader.FileError as error:
+            return str(error)
+        raise AssertionError(f"accepted {text}")
+
+    head = "id,title,description,availability,condition,price,link,image_link,brand,gtin\n"
+    row = 'a,Shoe,Red,in_stock,New,"1,499.00 INR",https://x.test/a,https://x.test/a.jpg,Bata,1\n'
+    [shoe] = await read(head + row)
+    assert (shoe.id, shoe.name, f"{shoe.price} {shoe.currency}", shoe.availability, shoe.condition) == ("a", "Shoe", "1499.00 INR", "in stock", "new"), shoe
+    [cap] = await read("ID,Name,Description,Price,Currency,Image link,Link\nb,Cap,Blue,99,inr,https://x.test/b.jpg,https://x.test/b\n")
+    assert (cap.currency, cap.availability) == ("INR", "in stock"), cap
+
+    assert "image_link, link" in await wrong("id,name,description,price\na,b,c,1 INR\n")
+    assert "Product a: this ID is in the file twice" in await wrong(head + row + row)
+    assert "Product a: price" in await wrong(head + row.replace("1,499.00", "free"))
+    assert "499 INR" in await wrong(head + row.replace(" INR", ""))
+    assert "after a: it has no ID" in await wrong(head + row + row[1:])
+    assert "no products" in await wrong(head)
+    with patch.object(catalog, "MAX_IMPORT", 1):
+        assert "up to 1 products" in await wrong(head + row + "b" + row[1:])
+
+    async def file():
+        yield (head + row).encode()
+    sent = await with_meta(Meta(items_batch={"handles": ["h"]}), catalog.import_file(None, file(), "p.csv"))
+    assert sent == {"handle": "h", "problems": [], "count": 1}
+
+
 async def photos():
     def photo(data):
         return UploadFile(io.BytesIO(data), filename="shoe.webp")
@@ -144,6 +179,7 @@ async def photos():
 async def main():
     await reading()
     await writing()
+    await importing()
     await photos()
     print("catalog: all checks passed")
 

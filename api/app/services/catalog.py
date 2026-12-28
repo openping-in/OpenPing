@@ -3,22 +3,30 @@ changed in Commerce Manager show here straight away."""
 
 import asyncio
 import re
+from collections.abc import AsyncIterator
 from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
 from fastapi import HTTPException, UploadFile
 from fastapi.responses import FileResponse
+from pydantic import ValidationError
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core import whatsapp_client as whatsapp
 from app.core.settings import settings
 from app.core.whatsapp_connection import active_scope, configured
 from app.schemas.catalog import ProductBody
+from app.utils import upload_reader
 from app.utils.image_convert import UPLOAD_LIMIT, to_whatsapp_image
 from app.utils.inbox_media import LocalObjects
 
 PRODUCT_FIELDS = "retailer_id,name,description,price,currency,image_url,url,availability,condition,brand,review_status"
+# Meta takes up to 5,000 in one batch.
+MAX_IMPORT = 5000
+# Meta's own column names, so a file exported from Commerce Manager works as it is.
+COLUMNS = {"id": "id", "title": "name", "name": "name", "description": "description", "price": "price", "currency": "currency",
+           "image_link": "image_link", "link": "link", "availability": "availability", "condition": "condition", "brand": "brand"}
 
 
 @contextmanager
@@ -96,6 +104,64 @@ async def delete(session: AsyncSession, product_id: str) -> dict:
     with _meta_errors():
         meta, catalog = await _open(session)
         return await _submit(meta, catalog, [{"method": "DELETE", "data": {"id": product_id}}])
+
+
+async def import_file(session: AsyncSession, chunks: AsyncIterator[bytes], file_name: str) -> dict:
+    """Add or change every product in a CSV or Excel file. With a wrong row nothing is imported, so
+    the fixed file can simply be sent again."""
+    try:
+        bodies = await read_file(chunks, file_name)
+    except upload_reader.FileError as error:
+        raise HTTPException(422, str(error)) from error
+    return {**await save(session, bodies), "count": len(bodies)}
+
+
+async def read_file(chunks: AsyncIterator[bytes], file_name: str) -> list[ProductBody]:
+    header, bodies, seen, problems = None, [], set(), []
+    async for row in upload_reader.rows(chunks, file_name):
+        if header is None:
+            header = [COLUMNS.get(re.sub(r"\W+", "_", cell.lower())) for cell in row]
+            if missing := {"id", "name", "description", "price", "image_link", "link"} - set(header):
+                raise upload_reader.FileError(f"The file has no column for: {', '.join(sorted(missing))}")
+            continue
+        cells = {name: cell for name, cell in zip(header, row) if name and cell}
+        label = f"Product {cells['id']}" if "id" in cells else f"The product after {bodies[-1].id if bodies else 'the header'}"
+        try:
+            body = _from_cells(cells)
+            if body.id in seen:
+                raise ValueError("this ID is in the file twice")
+        except ValidationError as error:
+            first = error.errors()[0]
+            problems.append(f"{label}: {first['loc'][0]}: {first['msg']}")
+        except ValueError as error:
+            problems.append(f"{label}: {error}")
+        else:
+            seen.add(body.id)
+            bodies.append(body)
+        if len(problems) == 5:
+            break
+        if len(bodies) > MAX_IMPORT:
+            raise upload_reader.FileError(f"A file can hold up to {MAX_IMPORT:,} products. Split it into smaller ones.")
+    if problems:
+        raise upload_reader.FileError(f"Nothing was imported. Fix the file and try again. {'; '.join(problems)}")
+    if not bodies:
+        raise upload_reader.FileError("The file has no products")
+    return bodies
+
+
+def _from_cells(cells: dict) -> ProductBody:
+    if "id" not in cells:
+        raise ValueError("it has no ID")
+    # "1,499.00 INR", or the number alone beside a currency column.
+    number, _, currency = cells.pop("price", "").replace(",", "").partition(" ")
+    if currency := currency.strip() or cells.get("currency", ""):
+        cells["currency"] = currency.upper()
+    else:
+        raise ValueError("write the price with its currency, like 499 INR")
+    for name in ("availability", "condition"):
+        if name in cells:
+            cells[name] = cells[name].lower().replace("_", " ")
+    return ProductBody(**cells, price=number)
 
 
 def _item(body: ProductBody, shop: str) -> dict:

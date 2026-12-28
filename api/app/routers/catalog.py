@@ -34,6 +34,13 @@ async def save_product(body: ProductBody, session: AsyncSession = Depends(get_se
     return await service.save(session, [body])
 
 
+# The file is the raw request body, as for contacts.
+@router.post("/products/import", status_code=202)
+async def import_products(request: Request, file_name: str = Query(min_length=1, max_length=255),
+                          session: AsyncSession = Depends(get_session)):
+    return await service.import_file(session, request.stream(), file_name)
+
+
 # The ID is a query value, not part of the path: a shop's own IDs may hold slashes.
 @router.delete("/products", status_code=202)
 async def delete_product(id: str = Query(min_length=1, max_length=100), session: AsyncSession = Depends(get_session)):
