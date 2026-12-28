@@ -140,6 +140,8 @@ async def stage(session, cid, actor, body):
     if body["type"] == "template":
         template = await TemplateService(TemplateRepository(session)).get(body["template_id"])
         shown = template_snapshot(template.components, dispatch["template"].get("components", []), template.name)
+        if picked := (body["variables"].get("products") or {}).get("shown"):
+            products = {"products": picked}
     if products:
         shown |= products
     snapshot = {**shown, "sent_by": actor,

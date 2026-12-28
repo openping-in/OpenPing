@@ -9,7 +9,7 @@ import { Avatar, Skeleton, SkeletonRows, confirmAction } from "@/components/op";
 import { TemplatePreview } from "@/components/template-preview";
 import { ContactButton, ContactPanel } from "@/ext/inbox";
 import { CONTACTS_LABEL } from "@/ext/shell";
-import type { Product } from "@/lib/catalog";
+import { type Product, type ProductLimits, productsHint, productsMissing } from "@/lib/catalog";
 import { type Order, OrderCard, ProductPicker, type SentProduct, SentProducts } from "./-products";
 
 export const Route = createFileRoute("/dashboard/inbox/")({
@@ -46,10 +46,11 @@ type Thread = { conversation: Conversation; messages: Message[]; broadcasts: Bro
 type Template = {
   id: string; name: string; language: string; category: string; sendable: boolean; reason: string | null;
   components: TemplateComponents | null;
-  variables: { products: { min: number } | null; header: { tokens: string[]; media: boolean; location: boolean }; body: { tokens: string[] }; buttons: { index: number; label: string }[] };
+  variables: { products: ProductLimits; header: { tokens: string[]; media: boolean; location: boolean }; body: { tokens: string[] }; buttons: { index: number | string; label: string }[] };
 };
-type Values = { header: Record<string, string>; body: Record<string, string>; buttons: Record<string, string> };
-const NO_VALUES: Values = { header: {}, body: {}, buttons: {} };
+type Values = { header: Record<string, string>; body: Record<string, string>; buttons: Record<string, string>; products: Product[] };
+type Section = "header" | "body" | "buttons";
+const NO_VALUES: Values = { header: {}, body: {}, buttons: {}, products: [] };
 const INBOX_CHANGED = "app:inbox-changed";
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -396,7 +397,7 @@ function Inbox() {
       const body: Record<string, unknown> = reaction !== undefined
         ? { type: "reaction", reply_to: resend?.id, emoji: reaction }
         : resend ? { ...resend.content.request, resend_of: resend.id }
-        : templateId ? { type: "template", template_id: templateId, variables: values, reply_to: quote?.id }
+        : templateId ? { type: "template", template_id: templateId, variables: { ...values, products: values.products.length ? { ids: values.products.map((p) => p.id) } : undefined }, reply_to: quote?.id }
         : products?.length ? { type: "product", product_ids: products.map((p) => p.id), text: draft, reply_to: quote?.id }
         : asset ? { type: asset.kind, asset_id: asset.id, text: draft, reply_to: quote?.id }
         : { type: "text", text: draft, reply_to: quote?.id };
@@ -527,6 +528,7 @@ function Inbox() {
             required={!thread.conversation.can_reply}
             onPick={(id) => { setTemplateId(id); setValues(NO_VALUES); }}
             onChange={(section, key, value) => setValues((v) => ({ ...v, [section]: { ...v[section], [key]: value } }))}
+            onProducts={(picked) => setValues((v) => ({ ...v, products: picked }))}
             onClose={() => { setTemplateId(""); setValues(NO_VALUES); setPickTemplate(false); }}
           />}
           {products && thread.conversation.can_reply && <ProductPicker picked={products} disabled={sending} onChange={setProducts} onClose={() => setProducts(null)} />}
@@ -650,6 +652,7 @@ function missingValues(t: Template, v: Values) {
     ...t.variables.header.tokens.filter((k) => !v.header[k]?.trim()),
     ...t.variables.body.tokens.filter((k) => !v.body[k]?.trim()),
     ...t.variables.buttons.filter((b) => !v.buttons[String(b.index)]?.trim()).map((b) => b.label),
+    ...[productsMissing(t.variables.products, v.products.length)].filter((x) => x !== null),
   ];
 }
 
@@ -663,17 +666,17 @@ function CategoryChip({ category }: { category: string }) {
   return <span className={`flex-none rounded-full px-2 py-px text-[11px] font-semibold ${CATEGORY_CHIP[category] ?? "bg-[var(--op-chip)] text-[var(--op-muted)]"}`}>{category.charAt(0) + category.slice(1).toLowerCase()}</span>;
 }
 
-function TemplatePicker({ templates, template, values, disabled, required, onPick, onChange, onClose }: {
+function TemplatePicker({ templates, template, values, disabled, required, onPick, onChange, onProducts, onClose }: {
   templates: Template[]; template?: Template; values: Values; disabled: boolean; required: boolean;
-  onPick: (id: string) => void; onChange: (section: keyof Values, key: string, value: string) => void; onClose: () => void;
+  onPick: (id: string) => void; onChange: (section: Section, key: string, value: string) => void; onProducts: (picked: Product[]) => void; onClose: () => void;
 }) {
   const [open, setOpen] = useState(!template && !required); // opened by hand from the composer: show the list straight away
   const [query, setQuery] = useState("");
   const field = "min-h-9 w-full rounded-xl border border-[var(--op-line-3)] bg-[var(--op-card)] px-3 text-[13px] text-[var(--op-ink)] outline-none placeholder:text-[var(--op-muted-2)] focus:border-[#E8A57E] focus:shadow-[0_0_0_4px_rgba(226,86,15,0.12)]";
-  const inputs: { section: keyof Values; key: string; label: string; hint: string }[] = template ? [
+  const inputs: { section: Section; key: string; label: string; hint: string }[] = template ? [
     ...template.variables.header.tokens.map((k) => ({ section: "header" as const, key: k, label: /^\d+$/.test(k) ? `Header value ${k}` : pretty(k), hint: `{{${k}}} in the header` })),
     ...template.variables.body.tokens.map((k) => ({ section: "body" as const, key: k, label: /^\d+$/.test(k) ? `Value ${k}` : pretty(k), hint: `{{${k}}} in the message` })),
-    ...template.variables.buttons.map((b) => ({ section: "buttons" as const, key: String(b.index), label: b.label || `Button ${b.index + 1}`, hint: "Button value" })),
+    ...template.variables.buttons.map((b) => ({ section: "buttons" as const, key: String(b.index), label: b.label || `Button ${Number(b.index) + 1}`, hint: "Button value" })),
   ] : [];
   const q = query.trim().toLowerCase();
   const shown = q ? templates.filter((t) => t.name.toLowerCase().includes(q) || pretty(t.name).toLowerCase().includes(q) || t.category.toLowerCase().includes(q)) : templates;
@@ -698,7 +701,7 @@ function TemplatePicker({ templates, template, values, disabled, required, onPic
             </div>
             <ul role="listbox" aria-label="Approved templates" className="m-0 flex list-none flex-col gap-0.5 overflow-y-auto p-1.5">
               {shown.map((t) => {
-                const blocked = !t.sendable || t.variables.header.media || t.variables.header.location || !!t.variables.products?.min;
+                const blocked = !t.sendable || t.variables.header.media || t.variables.header.location;
                 const on = t.id === template?.id;
                 return <li key={t.id} role="option" aria-selected={on} aria-disabled={blocked}>
                   <button type="button" disabled={blocked} onClick={() => { onPick(String(t.id)); setOpen(false); }}
@@ -709,7 +712,7 @@ function TemplatePicker({ templates, template, values, disabled, required, onPic
                       <span className="flex-none text-[11px] text-[var(--op-muted)]">{t.language}</span>
                       {on && <Check size={14} className="flex-none text-[var(--op-rust)]" />}
                     </span>
-                    <span className="line-clamp-1 text-[12px] text-[var(--op-muted)]">{blocked ? (t.sendable ? t.variables.products?.min ? "Needs products: send it from Campaigns" : "Has a media or location header: send it from Campaigns" : t.reason ?? "Not sendable yet") : t.components?.body?.text ?? "No body text"}</span>
+                    <span className="line-clamp-1 text-[12px] text-[var(--op-muted)]">{blocked ? (t.sendable ? "Has a media or location header: send it from Campaigns" : t.reason ?? "Not sendable yet") : t.components?.body?.text ?? "No body text"}</span>
                   </button>
                 </li>;
               })}
@@ -721,12 +724,16 @@ function TemplatePicker({ templates, template, values, disabled, required, onPic
       {!required && <button type="button" onClick={onClose} aria-label="Back to a plain reply" className="flex size-9 flex-none cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-[var(--op-muted)] hover:bg-[var(--op-chip)]"><X size={16} /></button>}
     </div>
     {required && !template && <p className="m-0 flex items-center gap-2 rounded-xl bg-[var(--op-warn-bg)] px-3 py-2 text-xs text-[var(--op-warn)] shadow-[inset_0_0_0_1px_var(--op-warn-line)]"><Clock size={14} className="flex-none" />Their last message was over 24 hours ago, so WhatsApp only allows an approved template.</p>}
-    {template && <div className={`grid gap-3 ${inputs.length ? "md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]" : ""}`}>
+    {template && <div className={`grid gap-3 ${inputs.length || template.variables.products ? "md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]" : ""}`}>
       <div className="max-h-64 overflow-y-auto rounded-2xl">
-        <TemplatePreview components={template.components} values={{ header: values.header, body: values.body }} />
+        <TemplatePreview components={template.components} values={{ header: values.header, body: values.body, media: { url: values.products[0]?.image_link }, products: values.products }} />
       </div>
-      {inputs.length > 0 && <div className="flex flex-col gap-2.5">
-        <p className="m-0 text-[12px] font-semibold text-[var(--op-ink-3)]">Fill in the values</p>
+      {(inputs.length > 0 || template.variables.products) && <div className="flex flex-col gap-2.5">
+        {template.variables.products && <>
+          <ProductPicker key={template.id} picked={values.products} max={template.variables.products.max} disabled={disabled} onChange={onProducts} />
+          <p className="m-0 text-xs text-[var(--op-muted)]">{productsHint(template.variables.products)}</p>
+        </>}
+        {inputs.length > 0 && <p className="m-0 text-[12px] font-semibold text-[var(--op-ink-3)]">Fill in the values</p>}
         {inputs.map((x) => <label key={`${x.section}-${x.key}`} className="flex flex-col gap-1 text-[12px] font-medium text-[var(--op-ink-2)]">
           {x.label}
           <input value={values[x.section][x.key] ?? ""} placeholder={x.hint} disabled={disabled} onChange={(e) => onChange(x.section, x.key, e.target.value)} className={field} />

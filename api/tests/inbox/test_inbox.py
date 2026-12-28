@@ -286,6 +286,21 @@ async def run():
                 response = await client.post(f"/inbox/conversations/{cid}/messages", json={"type": "template", "template_id": template_id,
                     "variables": {"body": {"1": "Ada", "2": "50%"}, "buttons": {"0": "SAVE50"}}})
                 check("approved template can be queued outside service window", response.status_code == 202)
+                from app.models.templates import Template
+                async with AsyncSession(engine, expire_on_commit=False) as session:
+                    carousel = Template(owner_id=actor, name="tea_carousel", category="UTILITY", language="en", status="APPROVED", waba_id=settings.meta_waba_id,
+                                        components={"type": "CAROUSEL", "body": {"text": "New in"}, "carousel": [{"header": {"format": "PRODUCT"}}] * 2})
+                    session.add(carousel); await session.commit()
+                goods = {"type": "template", "template_id": carousel.id, "variables": {"products": {"ids": ["b", "a"]}}}
+                shop = AsyncMock(side_effect=[{"data": [{"id": "77", "name": "Shop"}]},
+                                              {"data": [{"retailer_id": "a", "name": "Cap", "price": "₹99.00"}, {"retailer_id": "b", "name": "Shoe", "price": "₹499.00"}]}])
+                with patch.object(whatsapp.WhatsApp, "request", new=shop):
+                    response = await client.post(f"/inbox/conversations/{cid}/messages", json=goods)
+                sent = next(m for m in (await client.get(f"/inbox/conversations/{cid}/messages")).json()["messages"] if m["id"] == response.json()["message_id"])
+                headers = [c["components"][0]["parameters"][0]["product"] for c in sent["content"]["dispatch"]["template"]["components"][0]["cards"]]
+                check("a product carousel can be sent from the inbox, and the thread names its products",
+                      headers == [{"product_retailer_id": i, "catalog_id": "77"} for i in ("b", "a")]
+                      and [x["name"] for x in sent["content"]["products"]] == ["Shoe", "Cap"])
                 await dispatch(response.json()["message_id"])
                 await process(payload(message(body="Window reopened")))
                 response = await client.post(f"/inbox/conversations/{cid}/messages", json={"type": "text", "text": "Ambiguous"})

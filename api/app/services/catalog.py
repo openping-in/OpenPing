@@ -99,14 +99,19 @@ async def _picked(session: AsyncSession, ids: list[str]) -> tuple[dict, dict[str
     return catalog, found
 
 
+def _shown(ids: list[str], found: dict[str, dict]) -> list[dict]:
+    return [{"name": found[i].get("name") or i, "price": found[i].get("price") or ""} for i in ids]
+
+
 async def fill_products(session: AsyncSession, stored: dict | None, variables: dict | None) -> dict:
-    """A template's variables with the catalog its products are in, once they are known to be there."""
+    """A template's variables with the catalog its products are in, once they are known to be there,
+    and what the inbox shows for them."""
     variables = variables or {}
     if not required_variables(stored)["products"]:
         return variables
     ids = (variables.get("products") or {}).get("ids") or []
-    catalog, _ = await _picked(session, ids)
-    return {**variables, "products": {"catalog_id": catalog["id"], "ids": ids}}
+    catalog, found = await _picked(session, ids)
+    return {**variables, "products": {"catalog_id": catalog["id"], "ids": ids, "shown": _shown(ids, found)}}
 
 
 async def message(session: AsyncSession, ids: list[str], text: str) -> tuple[dict, dict]:
@@ -119,7 +124,7 @@ async def message(session: AsyncSession, ids: list[str], text: str) -> tuple[dic
         interactive = {"type": "product_list", "header": {"type": "text", "text": catalog["name"][:60]}, "body": {"text": text},
                        "action": {"catalog_id": catalog["id"], "sections": [
                            {"title": "Products", "product_items": [{"product_retailer_id": i} for i in ids]}]}}
-    return interactive, {"text": text, "products": [{"name": found[i].get("name") or i, "price": found[i].get("price") or ""} for i in ids]}
+    return interactive, {"text": text, "products": _shown(ids, found)}
 
 
 def _product(item: dict) -> dict:

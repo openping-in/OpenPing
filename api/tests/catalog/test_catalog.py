@@ -89,7 +89,8 @@ async def messages():
 
     # A template's products are checked, and get the account's own catalog.
     asked = {"body": {"1": "Hi"}, "products": {"ids": ["cap"]}}
-    assert await with_meta(meta, catalog.fill_products(None, {"type": "MPM"}, asked)) == {**asked, "products": {"catalog_id": "77", "ids": ["cap"]}}
+    assert await with_meta(meta, catalog.fill_products(None, {"type": "MPM"}, asked)) == {
+        **asked, "products": {"catalog_id": "77", "ids": ["cap"], "shown": [{"name": "Cap", "price": "₹99.00"}]}}
     assert "gone" in await refused(meta, catalog.fill_products(None, {"type": "SPM"}, {"products": {"ids": ["gone"]}}), 422)
     calls = len(meta.calls)
     assert await with_meta(meta, catalog.fill_products(None, {"type": "STANDARD"}, {"body": {}})) == {"body": {}} and len(meta.calls) == calls
