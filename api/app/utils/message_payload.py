@@ -86,7 +86,7 @@ def unsupported_reason(stored: dict | None) -> str | None:
     stored = stored or {}
     template_type = stored.get("type") or "STANDARD"
 
-    if template_type not in SUPPORTED_TYPES:
+    if template_type not in SUPPORTED_TYPES and not _product_cards(stored):
         label = template_type.replace("_", " ").lower()
         return (
             f"Broadcasts cannot send {label} templates yet — they need "
@@ -101,6 +101,12 @@ def unsupported_reason(stored: dict | None) -> str | None:
         )
 
     return None
+
+
+def _product_cards(stored: dict) -> list[dict]:
+    """The cards of a product carousel; none for a carousel of pictures or videos."""
+    cards = stored.get("carousel") or [] if stored.get("type") == "CAROUSEL" else []
+    return cards if all((c.get("header") or {}).get("format") == "PRODUCT" for c in cards) else []
 
 
 def _product_ids(variables: dict | None) -> list[str]:
@@ -139,8 +145,15 @@ def required_variables(stored: dict | None) -> dict:
                     "default": button.get("example") or "",
                 }
             )
+    cards = _product_cards(stored)
+    for number, card in enumerate(cards):
+        for index, button in enumerate(card.get("buttons") or []):
+            if button.get("type") == "URL" and variable_tokens(button.get("url") or ""):
+                buttons.append({"index": f"card{number}.{index}", "type": "URL",
+                                "label": f"Card {number + 1}: {button.get('text') or 'link'}", "url": button.get("url") or ""})
 
-    products = PRODUCT_TYPES.get(stored.get("type") or "")
+    # A carousel shows one product on each of its cards.
+    products = (len(cards), len(cards)) if cards else PRODUCT_TYPES.get(stored.get("type") or "")
     return {
         "products": {"min": products[0], "max": products[1]} if products else None,
         "parameter_format": "NAMED"
@@ -218,12 +231,12 @@ def missing_variables(
     for button in required["buttons"]:
         value = buttons.get(str(button["index"])) or button.get("default")
         if not str(value or "").strip():
-            missing.append(f"button {button['index'] + 1} value")
+            missing.append(f"button {button['index'] + 1} value" if isinstance(button["index"], int) else f"{button['label']} value")
 
     if limits := required["products"]:
         count = len(_product_ids(variables))
         if count < limits["min"]:
-            missing.append("a product from your catalog")
+            missing.append("a product from your catalog" if limits["min"] == 1 else f"{limits['min']} products from your catalog, one for each card")
         elif count > limits["max"]:
             missing.append(f"at most {limits['max']} {'product' if limits['max'] == 1 else 'products'}")
 
@@ -251,9 +264,11 @@ def build_components(
     stored = stored or {}
     variables = variables or {}
     components: list[dict] = []
-    template_type, products = stored.get("type"), _product_ids(variables)
+    template_type, products, cards = stored.get("type"), _product_ids(variables), _product_cards(stored)
     if template_type in ("SPM", "MPM") and not products:
         raise MissingValue("This template needs a product from your catalog")
+    if len(products) < len(cards):
+        raise MissingValue(f"This template needs {len(cards)} products from your catalog, one for each card")
     if template_type == "SPM":
         product = {"product_retailer_id": products[0], "catalog_id": variables["products"]["catalog_id"]}
         components.append({"type": "header", "parameters": [{"type": "product", "product": product}]})
@@ -361,6 +376,18 @@ def build_components(
         # Meta's examples spell these "CATALOG" and "mpm".
         components.append({"type": "button", "sub_type": "CATALOG" if template_type == "CATALOG" else "mpm", "index": "0",
                            "parameters": [{"type": "action", "action": action}]})
+
+    if cards:
+        built = []
+        for number, (card, product_id) in enumerate(zip(cards, products)):
+            product = {"product_retailer_id": product_id, "catalog_id": variables["products"]["catalog_id"]}
+            parts: list[dict] = [{"type": "header", "parameters": [{"type": "product", "product": product}]}]
+            for index, button in enumerate(card.get("buttons") or []):
+                if button.get("type") == "URL" and variable_tokens(button.get("url") or ""):
+                    value = _resolve(button_vars.get(f"card{number}.{index}"), contact, f"card {number + 1} button", fields)
+                    parts.append({"type": "button", "sub_type": "url", "index": str(index), "parameters": [{"type": "text", "text": value}]})
+            built.append({"card_index": number, "components": parts})
+        components.append({"type": "carousel", "cards": built})
 
     return components
 

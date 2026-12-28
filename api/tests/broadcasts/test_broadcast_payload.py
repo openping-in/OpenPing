@@ -16,6 +16,7 @@ from app.utils.message_payload import (
     required_variables,
     unsupported_reason,
 )
+from app.utils.template_payload import from_meta_components
 from app.models.contacts import phone_digits
 
 
@@ -287,6 +288,26 @@ check("several products are the button's sections", build_components(many, picke
         "sections": [{"title": "Products", "product_items": [{"product_retailer_id": "tea"}, {"product_retailer_id": "mug"}]}]}}]})
 check("a catalog's cover is optional", [c["type"] for c in build_components(shop, {"body": {"1": "x"}})] == ["body"]
       and build_components(shop, picked, contact())[-1]["parameters"][0]["action"] == {"thumbnail_product_retailer_id": "tea"})
+card = {"header": {"format": "PRODUCT"}, "body": None, "buttons": [{"type": "URL", "text": "Buy", "url": "https://x.test/{{1}}"}]}
+carousel = standard(type="CAROUSEL", body=hello, carousel=[card, card])
+links = {"card0.0": "tea", "card1.0": "contact.phone"}
+check("a product carousel is sendable, one of pictures isn't", unsupported_reason(carousel) is None
+      and "carousel" in unsupported_reason(standard(type="CAROUSEL", carousel=[card, {**card, "header": {"format": "IMAGE"}}])))
+check("a product carousel needs a product and a link for each card",
+      missing_variables(carousel, {"body": {"1": "x"}, "products": {"ids": ["tea"]}})
+      == ["Card 1: Buy value", "Card 2: Buy value", "2 products from your catalog, one for each card"]
+      and missing_variables(carousel, {**picked, "buttons": links}) == [])
+built = build_components(carousel, {**picked, "buttons": links}, contact())
+check("each card gets its product and link", [c["type"] for c in built] == ["body", "carousel"] and built[1]["cards"] == [
+    {"card_index": i, "components": [
+        {"type": "header", "parameters": [{"type": "product", "product": {"product_retailer_id": sku, "catalog_id": "77"}}]},
+        {"type": "button", "sub_type": "url", "index": "0", "parameters": [{"type": "text", "text": link}]}]}
+    for i, (sku, link) in enumerate((("tea", "tea"), ("mug", "919876543210")))])
+view = from_meta_components([{"type": "BODY", "text": "Hi"}, {"type": "CAROUSEL", "cards": [
+    {"components": [{"type": "HEADER", "format": "PRODUCT"}, {"type": "BUTTONS", "buttons": [{"type": "SPM", "text": "View"}]}]}] * 2}])
+check("a synced carousel with View buttons is sendable and needs no link", unsupported_reason(view) is None
+      and missing_variables(view, picked) == [] and len(build_components(view, picked)[-1]["cards"][0]["components"]) == 1)
+
 check("the catalog never comes from the request, and repeats are dropped",
       check_variables({"products": {"catalog_id": "someone-else", "ids": ["tea", "tea"]}}) == {"products": {"ids": ["tea"]}})
 for wrong in ("tea", {"ids": "tea"}, {"ids": [1]}, {"ids": [""]}, {"ids": [str(i) for i in range(31)]}):
