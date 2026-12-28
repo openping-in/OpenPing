@@ -5,6 +5,7 @@ import { toast } from "sonner"
 import { PageHeader, PlusDisc, Skeleton, card, outlineBtn, primaryBtn } from "@/components/op"
 import { type Catalog, type Product, type Submitted, applied, catalogApi, findProducts, sendJson } from "@/lib/catalog"
 import { Badge, field } from "../settings/-parts"
+import { ImportProducts } from "./-import-products"
 import { ProductSheet } from "./-product-sheet"
 
 export const Route = createFileRoute("/dashboard/catalog/")({ component: CatalogPage })
@@ -14,6 +15,7 @@ function CatalogPage() {
   const [catalog, setCatalog] = useState<Catalog | null | undefined>()
   const [error, setError] = useState("")
   const [open, setOpen] = useState<Product | "new" | null>(null)
+  const [importing, setImporting] = useState(false)
   const [version, setVersion] = useState(0)
   // What the shop's first product uses.
   const [currency, setCurrency] = useState("INR")
@@ -43,12 +45,17 @@ function CatalogPage() {
     <div className="flex flex-1 flex-col gap-4 px-6 pt-[26px] pb-6">
       <PageHeader title="Catalog" subtitle="The products you sell on WhatsApp. They live in your Meta catalog, so changes there show here too.">
         {catalog && !error && (
-          <button type="button" className={primaryBtn} onClick={() => setOpen("new")}>
-            <PlusDisc />
-            Add product
-          </button>
+          <>
+            <button type="button" className={primaryBtn} onClick={() => setOpen("new")}>
+              <PlusDisc />
+              Add product
+            </button>
+            <button type="button" className={outlineBtn} onClick={() => setImporting((v) => !v)} aria-expanded={importing}>Import CSV</button>
+          </>
         )}
       </PageHeader>
+
+      {importing && <ImportProducts onSent={(sent, done) => void follow(sent, done)} onClose={() => setImporting(false)} />}
 
       {error ? (
         <section role="alert" className={`${card} flex flex-col items-start gap-3 p-5`}>
