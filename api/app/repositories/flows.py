@@ -21,8 +21,9 @@ class FlowRepository:
         return list((await self.session.exec(
             select(FlowWorkflow).where(hooks.owns(FlowWorkflow.owner_id, owner_id)).order_by(FlowWorkflow.created_at.desc(), FlowWorkflow.id.desc()))).all())
 
-    async def live(self) -> list[FlowWorkflow]:
-        return list((await self.session.exec(select(FlowWorkflow).where(FlowWorkflow.status == "live"))).all())
+    async def live(self, channel: str = "whatsapp") -> list[FlowWorkflow]:
+        return list((await self.session.exec(select(FlowWorkflow).where(
+            FlowWorkflow.status == "live", FlowWorkflow.channel == channel).order_by(FlowWorkflow.created_at, FlowWorkflow.id))).all())
 
     async def save(self, row):
         """Commits; works for flows and files."""

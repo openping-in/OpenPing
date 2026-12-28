@@ -134,8 +134,9 @@ def stopped_marketing(status):
 BATCH = settings.webhook_batch_size
 
 
-async def instagram_events(session, account_id, payload, received_at):
-    """Apply an Instagram webhook, a savepoint per event; False when one is to be tried again."""
+async def instagram_events(session, account_id, payload, received_at, for_flows=None):
+    """Apply an Instagram webhook, a savepoint per event; False when one is to be tried again. What may
+    start flows is added to `for_flows`."""
     from app.channels import instagram
     from app.models.channels import INSTAGRAM, InstagramConnection
     from app.repositories.channels import ChannelRepository
@@ -155,6 +156,9 @@ async def instagram_events(session, account_id, payload, received_at):
                     if connection is None or signed is None or connection.app_secret != signed.app_secret:
                         raise ValueError("Another account's event")
                 await instagram.handle(session, account, event, received_at)
+                offered = instagram.flow_event(account, event)
+            if offered and for_flows is not None:
+                for_flows.append((account.id, offered))
         except (ValueError, TypeError, KeyError, AttributeError) as error:
             logger.warning("Instagram event %s of account %s skipped: %s", i, account_id, str(error)[:200])
         except Exception:
@@ -173,7 +177,8 @@ async def process_batch(envelopes):
     """Apply every element in one transaction, a savepoint each; return the ids of webhooks to
     retry. Malformed elements are logged and skipped; nothing else is kept about a webhook."""
     from app.services.flow_trigger import start_flows
-    work, retry, flow_messages, resumed = {}, [], [], []
+    from app.services.instagram_flows import start_instagram_flows
+    work, retry, flow_messages, instagram_flows, resumed = {}, [], [], [], []
     for envelope in envelopes:
         raw = base64.b64decode(envelope["body"], validate=True)
         if hashlib.sha256(raw).hexdigest() != envelope["digest"]:
@@ -187,7 +192,7 @@ async def process_batch(envelopes):
             except (ValueError, UnicodeDecodeError):
                 payload = None
             if envelope.get("account"):
-                if not await instagram_events(session, envelope["account"], payload, received_at):
+                if not await instagram_events(session, envelope["account"], payload, received_at, instagram_flows):
                     retry.append(receipt_id)
                 continue
             budget = [service._MAX_COMPONENT_FETCHES]
@@ -252,6 +257,10 @@ async def process_batch(envelopes):
             await start_flows(session, flow_messages)
         except Exception:
             logger.exception("Could not start flows for inbound messages")
+        try:
+            await start_instagram_flows(session, instagram_flows)
+        except Exception:
+            logger.exception("Could not start flows for Instagram events")
         # Never raises; one that misses its signal stays QUEUED and the worker's sweep wakes it.
         for broadcast_id in resumed:
             await start_broadcast(broadcast_id, resume=True)

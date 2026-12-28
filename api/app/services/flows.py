@@ -5,7 +5,11 @@ from app.core.db import get_session
 from app.utils.flow_media import file_refs
 from app.models.flows import FlowMedia, FlowWorkflow
 from app.plugins import hooks
+from app import channels
+from app.models.channels import INSTAGRAM
+from app.utils.inbox_media import INSTAGRAM_SENDS
 from app.utils.node_catalog import NODE_CATALOG
+from app.repositories.channels import ChannelRepository
 from app.repositories.flows import FlowRepository
 from app.schemas.flows import FlowGraph, FlowWorkflowCreate, FlowWorkflowUpdate
 from app.models.templates import utcnow
@@ -15,7 +19,7 @@ class FlowService:
     def __init__(self, repo: FlowRepository):
         self.repo = repo
 
-    async def media_problems(self, owner_id: str, graph: dict) -> list[dict]:
+    async def media_problems(self, owner_id: str, graph: dict, channel: str) -> list[dict]:
         """File checks problems() can't do without the database: the file exists, is the owner's and
         is the right kind, and a voice note is OGG."""
         refs = {n["id"]: file_refs(n) for n in graph["nodes"]}
@@ -34,16 +38,27 @@ class FlowService:
                     text = "The chosen file is gone; choose another"
                 elif node["properties"].get("voice") and media.mime != "audio/ogg":
                     text = "Voice messages need an OGG (Opus) file"
+                elif channel == INSTAGRAM and media.mime not in INSTAGRAM_SENDS[kind][0]:
+                    text = INSTAGRAM_SENDS[kind][1]
+                elif channel == INSTAGRAM and (off := channels.files_off(INSTAGRAM)):
+                    text = off
                 else:
                     continue
                 out.append({"node_id": node_id, "message": f"{label}: {text[0].lower()}{text[1:]}", "text": text})
         return out
 
     async def problems(self, flow: FlowWorkflow) -> list[dict]:
-        return FlowGraph.model_validate(flow.graph).problems() + await self.media_problems(flow.owner_id, flow.graph)
+        return FlowGraph.model_validate(flow.graph).problems(flow.channel) + await self.media_problems(flow.owner_id, flow.graph, flow.channel)
 
-    async def check(self, owner_id: str, graph: FlowGraph) -> list[dict]:
-        return graph.problems() + await self.media_problems(owner_id, graph.model_dump())
+    async def check(self, owner_id: str, graph: FlowGraph, channel: str) -> list[dict]:
+        return graph.problems(channel) + await self.media_problems(owner_id, graph.model_dump(), channel)
+
+    async def _check_account(self, channel: str, account_id: str | None) -> None:
+        if account_id is None:
+            return
+        accounts = await ChannelRepository(self.repo.session).visible()
+        if channel != INSTAGRAM or not any(a.id == account_id and a.channel == INSTAGRAM for a in accounts):
+            raise HTTPException(422, "Choose one of your Instagram accounts")
 
     async def get_owned(self, owner_id: str, flow_id: str) -> FlowWorkflow:
         flow = await self.repo.get(flow_id)
@@ -55,12 +70,16 @@ class FlowService:
         return await self.repo.list_owned(owner_id)
 
     async def create(self, owner_id: str, body: FlowWorkflowCreate) -> FlowWorkflow:
+        await self._check_account(body.channel, body.account_id)
         return await self.repo.save(FlowWorkflow(owner_id=owner_id, **body.model_dump()))
 
     async def update(self, owner_id: str, flow_id: str, body: FlowWorkflowUpdate) -> FlowWorkflow:
         flow = await self.get_owned(owner_id, flow_id)
         for field, value in body.model_dump(exclude_none=True).items():
             setattr(flow, field, value)
+        if "account_id" in body.model_fields_set:
+            await self._check_account(flow.channel, body.account_id)
+            flow.account_id = body.account_id
 
         # Drafts may be half-built; a live flow must be complete.
         problems = await self.problems(flow)

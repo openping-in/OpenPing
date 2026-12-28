@@ -4,7 +4,7 @@ from sqlalchemy import Column, DateTime, Index
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel
 
-from app.models.ids import id_field, ref
+from app.models.ids import UUID_TYPE, id_field, ref
 from app.models.templates import utcnow
 
 
@@ -14,6 +14,10 @@ class FlowWorkflow(SQLModel, table=True):
     id: str = id_field()
     owner_id: str = ref("users", index=True)
     name: str
+    # The channel it runs on, fixed once made: a step of one channel can't be sent on another.
+    channel: str = Field(default="whatsapp", sa_column_kwargs={"server_default": "whatsapp"})
+    # Instagram: the one account it runs on; None for all of them.
+    account_id: str | None = Field(default=None, sa_type=UUID_TYPE)
     status: str = Field(default="draft", index=True)
     # {"nodes": [...], "edges": [...]} as validated by schemas.FlowGraph.
     # Always read and written whole, never queried by sub-field.
@@ -28,7 +32,10 @@ class FlowWorkflow(SQLModel, table=True):
 
 class FlowWait(SQLModel, table=True):
     """A run waiting for a contact's reply. The webhook worker hands that contact's next message to
-    the newest unexpired wait instead of starting flows. The run adds and removes its own row."""
+    the newest unexpired wait instead of starting flows. The run adds and removes its own row.
+
+    phone_number_id and contact_phone are WhatsApp's; for a run on another channel they hold our
+    account's ID (channel_accounts.id) and the person's address there."""
 
     __tablename__ = "flow_waits"
     __table_args__ = (Index("ix_flow_waits_contact", "phone_number_id", "contact_phone", "expires_at"),)

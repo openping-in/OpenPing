@@ -25,7 +25,7 @@ from app.models.channels import INSTAGRAM, WHATSAPP, InstagramConnection
 from app.models.inbox import Message
 from app.repositories.channels import ChannelRepository
 from app.repositories.inbox import InboxRepository
-from app.services.inbox import active_scope, changed, scoped_conversation, show, stable, template_snapshot
+from app.services.inbox import active_scope, changed, scoped_conversation, show, stable, stop_flows, template_snapshot
 from app.models.templates import utcnow
 from app.repositories.templates import TemplateRepository
 from app.services.templates import TemplateService, with_sample_media
@@ -180,7 +180,7 @@ async def with_links(session, value):
         if key == "asset_id":
             asset = await InboxRepository(session).get_asset(item)
             result["url"] = public_files.link(asset.id, asset.filename)
-        elif key == "image_url":
+        elif key == "image_url" and isinstance(item, dict):
             asset = await InboxRepository(session).get_asset(item["asset_id"])
             result[key] = public_files.link(asset.id, asset.filename, public_files.CARD_FOR)
         else:
@@ -275,6 +275,8 @@ async def stage(session, cid, actor, body):
     repo.add(message)
     await repo.flush()
     await show(session, message)
+    if conversation.channel == INSTAGRAM and body["type"] != "reaction":
+        stop_flows(conversation)
     for asset_id in [body["asset_id"]] if body.get("asset_id") else assets:
         asset = await repo.get_asset(asset_id)
         if asset.message_id is None:

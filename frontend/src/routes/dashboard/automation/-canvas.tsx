@@ -35,6 +35,7 @@ import {
   type TemplateProps,
   type TextProps,
 } from "./-flow"
+import { isOwnStep, ownSummary } from "./-instagram-steps"
 import { findTemplate, templateSummary } from "./-template-steps"
 
 export const DRAG_TYPE = "application/x-openping-step"
@@ -92,8 +93,8 @@ const TONES: Record<"answer" | "good" | "grey" | "wait" | "bad", PortTone> = {
 /** Colours for steps with more than one way out: answers orange, shared/submitted green,
  *  other replies grey, no reply amber, not sent red. */
 function portTone(port: string): PortTone {
-  if (port === "shared" || port === "submitted" || port === "allowed") return TONES.good
-  if (port === "other" || port === "declined") return TONES.grey
+  if (port === "shared" || port === "submitted" || port === "allowed" || port === "yes") return TONES.good
+  if (port === "other" || port === "declined" || port === "no") return TONES.grey
   if (port === "timeout") return TONES.wait
   if (port === "error") return TONES.bad
   return TONES.answer
@@ -374,7 +375,7 @@ export function Canvas({ graph, catalog, templates, problems, media, selection, 
         {graph.nodes.map((n) => {
           const on = selection.node === n.id && !selection.edge
           const trigger = catalog[n.type]?.kind === "trigger"
-          const session = catalog[n.type]?.window === "session"
+          const session = catalog[n.type]?.window === "session" || isOwnStep(n.type)
           return (
             <div
               key={n.id}
@@ -444,7 +445,7 @@ export function Canvas({ graph, catalog, templates, problems, media, selection, 
 
       <div data-nodrag="1" className="absolute top-3 left-3 z-[8] flex cursor-default items-center gap-3 rounded-full bg-[var(--op-card)]/95 px-3.5 py-[7px] text-xs text-[var(--op-ink-2)] shadow-[0_0_0_1px_rgba(20,20,20,0.05),0_4px_14px_rgba(20,20,20,0.06)]">
         <span className="flex items-center gap-1.5"><span className="size-2.5 rounded-full bg-[var(--op-peach)] shadow-[inset_0_0_0_1.5px_#E2560F]" />Message · within 24h of their last message</span>
-        <span className="flex items-center gap-1.5"><span className="size-2.5 rounded-[3px] bg-[#7C2D12]" />Template · sendable anytime</span>
+        {Object.values(catalog).some((c) => c.group === "templates") && <span className="flex items-center gap-1.5"><span className="size-2.5 rounded-[3px] bg-[#7C2D12]" />Template · sendable anytime</span>}
       </div>
       {dropping && (
         <div className="pointer-events-none absolute top-14 left-1/2 z-[8] flex -translate-x-1/2 items-center gap-2 rounded-full bg-[var(--op-peach-2)] px-3 py-1.5 text-xs font-semibold text-[var(--op-rust-2)] shadow-[inset_0_0_0_1px_var(--op-peach-line)]">
@@ -602,7 +603,9 @@ function NodeBody({ node, trigger, catalog, templates, media, problem }: {
   let chips: string[] = []
   let tags: { label: string; ok: boolean }[] = []
 
-  if (node.type === "keyword_trigger") {
+  if (isOwnStep(node.type)) {
+    ;({ kicker, title, bubble, meta, chips } = ownSummary(node, catalog, (id) => media.get(id)?.filename))
+  } else if (node.type === "keyword_trigger") {
     const p = node.properties as KeywordProps
     kicker = "Trigger · Keyword"
     title = MODE_TITLE[p.match_mode] ?? MODE_TITLE.contains

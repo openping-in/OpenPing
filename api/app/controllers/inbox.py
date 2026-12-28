@@ -58,7 +58,8 @@ def conversation_json(c):
     return {"id": c.id, "channel": c.channel, "account": account_json(c.account), "address": c.contact_channel.address,
             "contact_id": c.contact_id, "phone": c.phone, "profile_name": c.profile_name,
             "last_activity_at": c.last_activity_at, "last_inbound_at": c.last_inbound_at,
-            "unread_count": c.unread_count, "read_seq": c.read_seq, "revision": c.revision, **capabilities(c)}
+            "unread_count": c.unread_count, "read_seq": c.read_seq, "revision": c.revision,
+            "flows_paused_until": c.flows_paused_until if c.flows_paused_until and c.flows_paused_until > utcnow() else None, **capabilities(c)}
 
 
 def capabilities(c):
@@ -118,6 +119,10 @@ async def messages(session, request: Request, cid, before_seq, limit):
 
 async def posts(session, cid, after):
     return await service.own_posts(session, cid, after)
+
+
+async def resume_flows(session, cid):
+    return conversation_json(await service.resume_flows(session, cid))
 
 
 async def read(session, background: BackgroundTasks, cid, through_seq):

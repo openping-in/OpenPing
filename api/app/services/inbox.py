@@ -1,7 +1,7 @@
 import json
 import re
 import calendar
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import NAMESPACE_URL, uuid5
 
 import httpx
@@ -125,6 +125,18 @@ async def changed(session, conversation):
     await repo.flush()
     set_committed_value(conversation, "revision", await repo.bump_revision(conversation.id))
     await repo.notify(conversation.account_id)
+
+
+# How long flows stay out of an Instagram chat after someone on the team writes in it.
+TEAM_PAUSE = timedelta(minutes=30)
+
+
+def stop_flows(conversation, pause=TEAM_PAUSE):
+    """Someone on the team has this chat now: its running flows end, and none start for a while. The
+    caller commits."""
+    now = utcnow()
+    conversation.flows_stopped_at = now
+    conversation.flows_paused_until = max(conversation.flows_paused_until or now, now + pause)
 
 
 async def show(session, message, *, incoming_at=None):
@@ -514,10 +526,13 @@ async def messages_page(session, cid, before_seq, limit):
 
 async def own_posts(session, cid, after=None) -> dict:
     """The posts of this chat's Instagram account, newest first, to share one in it."""
-    account = (await scoped_conversation(session, cid)).account
+    return await posts_of(session, (await scoped_conversation(session, cid)).account, after)
+
+
+async def posts_of(session, account, after=None) -> dict:
     connection = await session.get(InstagramConnection, account.id) if account.channel == INSTAGRAM else None
     if connection is None or not settings.instagram_enabled:
-        raise HTTPException(409, "This chat's account has no Instagram posts to share")
+        raise HTTPException(409, "This account has no Instagram posts to choose from")
     try:
         found = await Instagram(connection.access_token, account_id=account.external_id).request(
             "GET", f"{account.external_id}/media", timeout=15,
@@ -528,6 +543,14 @@ async def own_posts(session, cid, after=None) -> dict:
     return {"posts": [{"id": p["id"], "caption": p.get("caption") or "", "image": p.get("thumbnail_url") or p.get("media_url"),
                        "url": p.get("permalink"), "at": p.get("timestamp")} for p in found.get("data") or []],
             "after": (paging.get("cursors") or {}).get("after") if paging.get("next") else None}
+
+
+async def resume_flows(session, cid):
+    c = await scoped_conversation(session, cid, for_update=True)
+    c.flows_paused_until = None
+    await changed(session, c)
+    await InboxRepository(session).commit()
+    return c
 
 
 async def mark_read(session, cid, through_seq):

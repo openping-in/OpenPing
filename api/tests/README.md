@@ -10,7 +10,7 @@ The checks keep their existing assertions, fixtures, and database safeguards.
 | `broadcasts/` | Payloads, media, pacing, API behavior, the Temporal workflow, crash recovery, and duplicate sends |
 | `contacts/` | Sheet parsing, phone normalization, contacts shared by users, one per phone |
 | `discord/` | Bot startup, reconnects, a rejected token, shutdown, and `/ping` registration |
-| `flows/` | Message step settings, Cloud API payloads, how a flow run follows them, which messages start a flow, and keeping the WhatsApp token out of Temporal history |
+| `flows/` | Message step settings, Cloud API payloads, how a flow run follows them, which messages start a flow, Instagram flows (comments, DMs, team takeover, joining WhatsApp), and keeping the WhatsApp token out of Temporal history |
 | `inbox/` | Inbox integration, Instagram DMs, and authenticated WebSocket updates |
 | `migrations/` | Upgrading a database from before channels: joined contacts, copied chats, and an interrupted copy |
 | `templates/` | Meta payload round trips and template API behavior |

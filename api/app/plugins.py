@@ -65,6 +65,9 @@ class Hooks:
     # (session, waba_id) -> a context in which queries see only that WABA's tenant. For work that no
     # request scopes, like an inbound message starting flows.
     waba_scope: Callable[[Any, str], Awaitable[AbstractContextManager]] | None = None
+    # (session, org_id) -> the same for an organization, for an Instagram event starting flows. Nothing is
+    # seen when the organization may not use Instagram.
+    instagram_scope: Callable[[Any, str], Awaitable[AbstractContextManager]] | None = None
 
     # The organization a request works in, and the one that owns a WABA (for webhooks and workers, which no
     # request scopes). Contacts and channel accounts belong to an organization; without tenants there is one.
@@ -120,7 +123,7 @@ class Hooks:
     # A query for (waba_id, org_id) rows: who owns each WABA. None: DEFAULT_ORG owns them all.
     waba_owners: str | None = None
     # SQL that moves the plugin's rows from merged contacts, listed in contact_merges (merged_id, kept_id),
-    # to the ones kept.
+    # to the ones kept. Also runs when someone's Instagram and WhatsApp contacts turn out to be one person.
     contacts_merged: list[str] = field(default_factory=list)
 
     # -- Storage

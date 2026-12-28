@@ -31,6 +31,9 @@ class Conversation(SQLModel, table=True):
     read_seq: int = 0
     unread_count: int = 0
     revision: int = 0
+    # Someone on the team stepped in: runs from before this end, and until the second none start.
+    flows_stopped_at: datetime | None = timefield(True)
+    flows_paused_until: datetime | None = timefield(True)
 
     account: ChannelAccount = Relationship(sa_relationship_kwargs={"lazy": "joined", "innerjoin": True})
     contact_channel: ContactChannel = Relationship(sa_relationship_kwargs={"lazy": "joined", "innerjoin": True})

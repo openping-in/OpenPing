@@ -84,3 +84,16 @@ class OptOut(SQLModel, table=True):
 def blocks(marketing: bool):
     """Opt-out rows that stop a send: any suppression, plus Meta's marketing stop for marketing."""
     return or_(OptOut.suppressed, OptOut.marketing_stopped) if marketing else OptOut.suppressed
+
+
+class ContactLink(SQLModel, table=True):
+    """A code in the WhatsApp message a flow's button writes for someone on Instagram. Whoever sends it to
+    us on WhatsApp is that person, so their two contacts become one (services.contact_links)."""
+
+    __tablename__ = "contact_links"
+
+    code: str = Field(primary_key=True)
+    org_id: str = Field(sa_type=UUID_TYPE)
+    contact_channel_id: str = ref("contact_channels", ondelete="CASCADE", index=True)
+    expires_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+    used_at: Optional[datetime] = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))

@@ -121,7 +121,8 @@ async def run():
             connected = await client.post("/instagram/accounts", json={"access_token": "token-1", "app_secret": SECRET})
             account = connected.json()
             check("an account connects", connected.status_code == 201 and account["username"] == "shop" and account["external_id"] == IG)
-            check("a webhook field Meta doesn't know is left out", len(tried) == 2 and "message_reactions" in tried[1])
+            check("a webhook field Meta doesn't know is left out", len(tried) == 3 and "message_reactions" in tried[1])
+            check("comments and links are asked for on top of the messages", tried[2] == f"{tried[1]},messaging_referral,comments" and account["comments"])
             check("it shows what to paste into Meta, never the secrets",
                   account["webhook_url"] == "https://api.example.test/webhooks/instagram" and account["webhook_verify_token"]
                   and "token-1" not in connected.text and SECRET not in connected.text)

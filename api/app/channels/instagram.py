@@ -4,6 +4,7 @@ import logging
 from datetime import datetime, timezone
 
 from instagram_sdk import Instagram, InstagramError
+from instagram_sdk.client import WEBHOOK_FIELDS
 
 from app.models.channels import INSTAGRAM, ChannelAccount, InstagramConnection
 from app.models.contacts import Contact
@@ -28,6 +29,10 @@ _COPIES = {**{theirs: {ours} for theirs, ours in _FILES.items()}, "like_heart": 
            **dict.fromkeys(("share", "ig_post", "ig_reel", "reel", "media_share"), {"post"})}
 
 
+# Shown for someone whose name Meta didn't give.
+NO_NAME = "Instagram user"
+
+
 def _copy_of(message: dict) -> set[str]:
     attachments = message.get("attachments")
     if isinstance(attachments, list) and attachments and isinstance(attachments[0], dict):
@@ -48,8 +53,74 @@ def events(payload) -> list[tuple[str, dict]]:
     """(our account's Instagram ID, event) pairs. Malformed parts are left out."""
     if not isinstance(payload, dict) or payload.get("object") != "instagram" or not isinstance(payload.get("entry"), list):
         return []
-    return [(str(entry.get("id", "")), event) for entry in payload["entry"] if isinstance(entry, dict)
-            for event in (entry.get("messaging") if isinstance(entry.get("messaging"), list) else []) if isinstance(event, dict)]
+    out = []
+    for entry in (e for e in payload["entry"] if isinstance(e, dict)):
+        owner = str(entry.get("id", ""))
+        out += [(owner, e) for e in (entry.get("messaging") if isinstance(entry.get("messaging"), list) else []) if isinstance(e, dict)]
+        out += [(owner, {"comment": c["value"]}) for c in (entry.get("changes") if isinstance(entry.get("changes"), list) else [])
+                if isinstance(c, dict) and c.get("field") == "comments" and isinstance(c.get("value"), dict)]
+    return out
+
+
+async def subscribe(client: Instagram) -> bool:
+    """Start the account's webhooks: its messages, then comments and links for flows, which its token may
+    not allow. Whether comments arrive."""
+    for core in WEBHOOK_FIELDS:
+        try:
+            await client.subscribe(core)
+            break
+        except InstagramError as error:
+            if error.status_code != 400 or error.token_expired or core == WEBHOOK_FIELDS[-1]:
+                raise
+    # Each call names the whole list again, as Meta doesn't say whether it adds to the last one.
+    for more in ("messaging_referral,comments", "messaging_referrals,comments", "comments", "messaging_referral"):
+        try:
+            await client.subscribe(f"{core},{more}")
+            return "comments" in more
+        except InstagramError as error:
+            logger.warning("Instagram webhook fields %s not accepted: %s", more, error.message)
+            if error.status_code != 400:
+                break
+    return False
+
+
+def flow_event(account: ChannelAccount, event: dict) -> dict | None:
+    """What an event offers flows, in one shape; None when it isn't something a person did for us."""
+    comment = event.get("comment")
+    if isinstance(comment, dict):
+        who, media = comment.get("from") or {}, comment.get("media") or {}
+        # Both names are in Meta's docs.
+        comment_id, person = str(comment.get("id") or comment.get("comment_id") or ""), str(who.get("id") or "")
+        username = str(who.get("username") or "")
+        # Our own answers under a post come back as comments too.
+        ours = person == account.external_id or username and username.casefold() == (account.name or "").casefold()
+        if not comment_id or not person or ours:
+            return None
+        return {"kind": "comment", "id": comment_id, "from": person, "username": username, "text": str(comment.get("text") or ""),
+                "posts": [str(media[k]) for k in ("id", "original_media_id") if media.get(k)], "reply": bool(comment.get("parent_id"))}
+    person, at = str((event.get("sender") or {}).get("id") or ""), event.get("timestamp")
+    if not person or person == account.external_id:
+        return None
+    out = {"from": person, "text": "", "payload": None, "timestamp": int(at) // 1000 if str(at or "").isdigit() else None, "referral": None}
+    message, postback, referral = event.get("message"), event.get("postback"), event.get("referral")
+    if isinstance(message, dict):
+        if not message.get("mid") or message.get("is_echo") or message.get("is_deleted") or message.get("is_unsupported"):
+            return None
+        kinds = {str(a.get("type")) for a in message.get("attachments") or [] if isinstance(a, dict)}
+        kind = "story_mention" if "story_mention" in kinds else "story_reply" if (message.get("reply_to") or {}).get("story") else "message"
+        return {**out, "kind": kind, "id": str(message["mid"]), "text": str(message.get("text") or ""),
+                "payload": (message.get("quick_reply") or {}).get("payload"), "referral": message.get("referral")}
+    if isinstance(postback, dict):
+        return {**out, "kind": "message", "id": _postback_id(person, event), "text": str(postback.get("title") or ""),
+                "payload": postback.get("payload") or "tap", "referral": postback.get("referral")}
+    if isinstance(referral, dict):
+        return {**out, "kind": "referral", "id": f"ref-{person}-{at}", "referral": referral}
+    return None
+
+
+def _postback_id(person: str, event: dict) -> str:
+    # Some of Meta's samples have no ID on it.
+    return str(event["postback"].get("mid") or f"postback-{person}-{event.get('timestamp')}")
 
 
 async def handle(session, account: ChannelAccount, event: dict, received_at: datetime) -> None:
@@ -68,20 +139,28 @@ async def handle(session, account: ChannelAccount, event: dict, received_at: dat
             await _received(session, account, sender, mid, message, _when(event, received_at), received_at)
     elif isinstance(event.get("reaction"), dict) and sender != account.external_id:
         reaction = event["reaction"]
-        conversation = await _conversation(session, account, sender)
-        if conversation:
+        chat = await conversation(session, account, sender)
+        if chat:
             emoji = "" if reaction.get("action") == "unreact" else str(reaction.get("emoji") or "❤")
-            await inbox.react(session, conversation, reaction.get("mid"), {"kind": "reaction", "emoji": emoji, "sender": sender},
+            await inbox.react(session, chat, reaction.get("mid"), {"kind": "reaction", "emoji": emoji, "sender": sender},
                               _when(event, received_at) or received_at)
     elif isinstance(event.get("read"), dict) and event["read"].get("mid"):
         await _read(session, account, sender, str(event["read"]["mid"]))
-    elif isinstance(event.get("postback"), dict) and event["postback"].get("mid"):
+    elif isinstance(event.get("postback"), dict) and sender and sender != account.external_id:
         postback = event["postback"]
-        await _received(session, account, sender, str(postback["mid"]), {"text": postback.get("title") or ""},
+        await _received(session, account, sender, _postback_id(sender, event), {"text": postback.get("title") or ""},
                         _when(event, received_at), received_at)
+    elif isinstance(event.get("referral"), dict) and sender and sender != account.external_id:
+        # They opened the chat from a link, which allows a reply for 24 hours as writing does.
+        chat, at = await conversation(session, account, sender), _when(event, received_at)
+        if chat and at:
+            chat = await InboxRepository(session).lock_conversation(chat.id, reload=True)
+            if chat.last_inbound_at is None or at > chat.last_inbound_at:
+                chat.last_inbound_at = at
+                await inbox.changed(session, chat)
 
 
-async def _conversation(session, account, person):
+async def conversation(session, account, person):
     theirs = await ChannelRepository(session).find_address(account.org_id, INSTAGRAM, person, account.id)
     return await InboxRepository(session).between(account.id, theirs.id) if theirs else None
 
@@ -113,8 +192,9 @@ async def _received(session, account, person, mid, message, sent_at, received_at
     repo = InboxRepository(session)
     if await repo.find_message(account.id, mid):
         return
-    conversation = await _conversation(session, account, person)
-    name = conversation.profile_name if conversation else await _meet(session, account, person)
+    chat = await conversation(session, account, person)
+    # Someone we only know from a comment has no profile we may read until they write.
+    name = chat.profile_name if chat and chat.last_inbound_at else await _meet(session, account, person)
     for i, (_, content, file) in enumerate(_parts(message)):
         await inbox.receive(session, account, address=person, provider_message_id=mid if i == 0 else f"{mid}#{i}", content=content,
                             received_at=received_at, provider_at=sent_at, profile_name=name, media=file)
@@ -131,18 +211,36 @@ async def _meet(session, account, person) -> str:
     except InstagramError as error:
         logger.warning("Instagram profile not read: %s", error.message)
     username = str(known.get("username") or "") or None
-    name = str(known.get("name") or username or "Instagram user")
-    contact = None
-    if account.connected_by:
+    name = str(known.get("name") or username or NO_NAME)
+    chat = await _start(session, account, person, name, username)
+    if known.get("name") and chat.profile_name == username:
+        chat.profile_name = storable(name)[:256]
+        session.add(chat)
+        contact = await session.get(Contact, chat.contact_id) if chat.contact_id else None
+        if contact and contact.name == username:
+            contact.name = storable(name)
+            session.add(contact)
+        await session.flush()
+    return name
+
+
+async def _start(session, account, person, name, username):
+    """Their chat, with the contact made if they have none."""
+    chat = await inbox.conversation_for(session, account, person, name)
+    theirs = chat.contact_channel
+    if theirs.contact_id is None and account.connected_by:
         contact = Contact(org_id=account.org_id, name=storable(name), instagram_username=username, created_by=account.connected_by)
         session.add(contact)
         await session.flush()
-    theirs = (await inbox.conversation_for(session, account, person, name)).contact_channel
-    if contact and theirs.contact_id is None:
         theirs.contact_id = contact.id
         session.add(theirs)
         await session.flush()
-    return name
+    return chat
+
+
+async def commenter(session, account, person, username):
+    """The chat of someone who commented, to DM them. Meta gives only their username until they write."""
+    return await _start(session, account, person, username or NO_NAME, username or None)
 
 
 async def _echo(session, account, person, mid, message, received_at) -> None:
@@ -170,6 +268,8 @@ async def _echo(session, account, person, mid, message, received_at) -> None:
         session.add(sent)
         await session.flush()
         await inbox.show(session, sent)
+    # Someone on the team answered from the Instagram app.
+    inbox.stop_flows(conversation)
 
 
 async def _deleted(session, account, mid) -> None:
@@ -191,9 +291,9 @@ async def _deleted(session, account, mid) -> None:
 async def _read(session, account, person, mid) -> None:
     """They have read this message, so every earlier one too."""
     repo = InboxRepository(session)
-    conversation = await _conversation(session, account, person)
-    seen = conversation and await repo.find_message(account.id, mid, conversation_id=conversation.id)
+    chat = await conversation(session, account, person)
+    seen = chat and await repo.find_message(account.id, mid, conversation_id=chat.id)
     if seen and seen.seq:
-        await repo.lock_conversation(conversation.id)
-        if await repo.mark_seen(conversation.id, seen.seq, ["ACCEPTED", "SENT", "DELIVERED"]):
-            await inbox.changed(session, conversation)
+        await repo.lock_conversation(chat.id)
+        if await repo.mark_seen(chat.id, seen.seq, ["ACCEPTED", "SENT", "DELIVERED"]):
+            await inbox.changed(session, chat)

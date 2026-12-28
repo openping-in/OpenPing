@@ -410,7 +410,7 @@ const fileUrl = (id: string) => `${API}/flows/media/${id}/file`
 
 /** A media step's file, caption and file name. fileOnly: just the file (an interactive header);
  *  linkOnly: only a public link, where Meta documents no uploaded media. */
-export function MediaFields({ kind, props, media, onMedia, set, fileOnly, linkOnly, label: title = "File" }: {
+export function MediaFields({ kind, props, media, onMedia, set, fileOnly, linkOnly, about, label: title = "File" }: {
   kind: MediaKind
   props: Pick<MediaProps, "source" | "media_id" | "url"> & Partial<MediaProps>
   media: Map<string, Media>
@@ -418,6 +418,8 @@ export function MediaFields({ kind, props, media, onMedia, set, fileOnly, linkOn
   set: (p: Record<string, unknown>) => void
   fileOnly?: boolean
   linkOnly?: boolean
+  /** What another channel takes, said in place of WhatsApp's rules. */
+  about?: string
   label?: string
 }) {
   const spec = MEDIA_SPECS[kind]
@@ -576,14 +578,14 @@ export function MediaFields({ kind, props, media, onMedia, set, fileOnly, linkOn
             <span className="sr-only">Public file link</span>
             <input type="url" value={props.url} onChange={(e) => set({ url: e.target.value, source: "url" })} placeholder="https://cdn.yourstore.com/file" className={field} />
             <span className={hint}>
-              {linkOnly
+              {about ? "Must be a public HTTPS link. It’s downloaded each time the step runs." : linkOnly
                 ? "Must be a public HTTPS link: Meta takes this one only as a link, which WhatsApp downloads each time the step runs."
                 : "Must be a public HTTPS link. WhatsApp downloads it each time the step runs, which Meta doesn’t recommend: uploading is faster and doesn’t depend on your server."}
             </span>
           </label>
         )}
 
-        {spec.upload && tab !== "url" ? (
+        {about ? <div className={hint}>{about}</div> : spec.upload && tab !== "url" ? (
           // Uploads are converted to what WhatsApp needs, so only the size limit matters here.
           <div className={hint}>
             {kind === "sticker" && "You place a still image in the square. Animated GIFs and WebPs stay animated. "}

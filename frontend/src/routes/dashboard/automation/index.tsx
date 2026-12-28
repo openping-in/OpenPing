@@ -3,7 +3,9 @@ import { useEffect, useState } from "react"
 import { toast } from "sonner"
 
 import { PageHeader, PlusDisc, card, confirmAction, primaryBtn } from "@/components/op"
-import { api, NEW_FLOW, type Flow, type KeywordProps } from "./-flow"
+import { ChannelIcon } from "@/components/channel-icon"
+import { api, NEW_FLOW, type Flow } from "./-flow"
+import { startsWhen } from "./-instagram-steps"
 
 export const Route = createFileRoute("/dashboard/automation/")({ component: Automation })
 
@@ -46,7 +48,7 @@ function Automation() {
         <section className="op-soon flex min-h-[320px] flex-col items-center justify-center gap-3 rounded-[22px] p-10 text-center">
           <h2 className="op-display m-0 text-2xl font-semibold tracking-[-0.03em] text-[var(--op-rust-2)]">Reply to keywords automatically</h2>
           <p className="m-0 max-w-md text-sm text-[var(--op-muted)]">
-            Start a flow when someone messages a keyword like “pricing”, and answer with an approved template, any time of day.
+            Start a flow when someone messages a keyword like “pricing”, or comments on an Instagram post, and answer any time of day.
           </p>
           <Link to="/dashboard/automation/$id" params={{ id: NEW_FLOW }} className={`${primaryBtn} mt-2`}>
             <PlusDisc />
@@ -61,7 +63,7 @@ function Automation() {
             <thead className="text-xs text-[var(--op-muted)]">
               <tr>
                 <th className={th}>Flow</th>
-                <th className={th}>Keywords</th>
+                <th className={th}>Starts when</th>
                 <th className={th}>Status</th>
                 <th className={th}>Updated</th>
                 <th className={th}><span className="sr-only">Actions</span></th>
@@ -69,8 +71,7 @@ function Automation() {
             </thead>
             <tbody>
               {flows.map((f) => {
-                const trigger = f.graph.nodes.find((n) => n.type === "keyword_trigger")
-                const keywords = (trigger?.properties as KeywordProps | undefined)?.keywords ?? []
+                const { text, keywords } = startsWhen(f.graph)
                 const steps = f.graph.nodes.length - 1
                 return (
                   <tr key={f.id} className="hover:bg-[var(--op-panel-2)]">
@@ -78,15 +79,16 @@ function Automation() {
                       <Link to="/dashboard/automation/$id" params={{ id: String(f.id) }} className="font-semibold text-[var(--op-ink)] no-underline hover:underline">
                         {f.name}
                       </Link>
-                      <div className="text-xs text-[var(--op-muted)]">{steps} {steps === 1 ? "step" : "steps"}</div>
+                      <div className="flex items-center gap-1 text-xs text-[var(--op-muted)]"><ChannelIcon channel={f.channel} size={12} />{steps} {steps === 1 ? "step" : "steps"}</div>
                     </td>
                     <td className={td}>
-                      <div className="flex flex-wrap gap-1">
+                      <div className="flex flex-wrap items-center gap-1">
+                        {text && <span className="mr-1 text-xs text-[var(--op-ink-2)]">{text}</span>}
                         {keywords.slice(0, 4).map((k) => (
                           <span key={k} className="rounded-full bg-[var(--op-peach-2)] px-2 py-px text-xs font-semibold text-[var(--op-rust-2)] shadow-[inset_0_0_0_1px_var(--op-peach-line-2)]">{k}</span>
                         ))}
                         {keywords.length > 4 && <span className="text-xs text-[var(--op-muted)]">+{keywords.length - 4}</span>}
-                        {!keywords.length && <span className="text-xs text-[var(--op-muted)]">None yet</span>}
+                        {!text && !keywords.length && <span className="text-xs text-[var(--op-muted)]">None yet</span>}
                       </div>
                     </td>
                     <td className={td}>

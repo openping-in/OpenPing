@@ -153,6 +153,8 @@ def file_refs(node: dict) -> list[tuple[str, str]]:
     props, out = node["properties"], []
     if node["type"] in MEDIA_NODES and props.get("source") == "file" and props.get("media_id"):
         out.append((props["media_id"], MEDIA_NODES[node["type"]]))
+    if node["type"] == "ig_cards":
+        out += [(c["media_id"], "image") for c in props.get("cards") or [] if c.get("source") == "file" and c.get("media_id")]
     header = props.get("header") or {}
     if node["type"] == "send_buttons" and header.get("type") in ("image", "video", "document") \
             and header.get("source") == "file" and header.get("media_id"):

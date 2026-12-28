@@ -35,7 +35,6 @@ import {
   type ProductProps,
   type QuestionProps,
   type ReplyButton,
-  type WaitingProps,
   type WaitTimeout,
   type WhatsAppFlow,
 } from "./-flow"
@@ -154,7 +153,7 @@ export function Items<T extends { key: string }>({ name, items, max, min, onChan
   help?: string
   addLabel: string
 }) {
-  const one = name.replace(/s$/, "")
+  const one = name.replace(/ies$/, "y").replace(/s$/, "")
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-baseline justify-between">
@@ -196,16 +195,17 @@ const PAUSE_UNITS: [PauseUnit, string][] = [["minutes", "Minutes"], ["hours", "H
 
 /** When the run goes on to the next step. One choice per step: right away, after a pause, or (steps
  *  the contact can answer; paths says what that adds) when they reply. The API keeps it to one too
- *  (node_catalog.py NextStep). trigger: the keyword trigger, which sends nothing itself. */
+ *  (node_catalog.py NextStep). trigger: what starts the flow, for a trigger, which sends nothing itself. */
 export function NextStep({ props, set, paths, trigger }: {
   props: { wait_for_reply?: boolean; pause?: Pause | null }
   set: Set
   paths?: string
-  trigger?: boolean
+  trigger?: string
 }) {
   const mode = paths && props.wait_for_reply ? "reply" : props.pause ? "pause" : "now"
   // Steps without a reply setting don't get one.
   const noReply = "wait_for_reply" in props ? { wait_for_reply: false } : {}
+  const { instagram } = useContext(Variables)
   const pause = props.pause
   const minutes = pause ? pauseMinutes(pause) : 0
   return (
@@ -215,7 +215,7 @@ export function NextStep({ props, set, paths, trigger }: {
         <RadioCard
           on={mode === "now"}
           label="Right away"
-          hint={trigger ? "Starts the first step as soon as a message matches." : "Goes on as soon as this message is sent."}
+          hint={trigger ? `Starts the first step as soon as ${trigger}.` : "Goes on as soon as this message is sent."}
           onPick={() => set({ ...noReply, pause: null })}
         />
         <RadioCard
@@ -252,7 +252,7 @@ export function NextStep({ props, set, paths, trigger }: {
           </div>
           <span className={hint}>
             {minutes < 1 || minutes > PAUSE_MAX_MINUTES ? "Choose 1 minute to 30 days. " : ""}
-            {trigger ? "" : "If this message isn’t sent, the flow takes “Not sent” at once. "}A long pause can close the 24-hour window: session steps after it then follow their “If the 24-hour window has closed” setting.
+            {trigger ? "" : "If this message isn’t sent, the flow takes “Not sent” at once. "}A long pause can close the 24-hour window: {instagram ? "messages after it then aren’t sent" : "session steps after it then follow their “If the 24-hour window has closed” setting"}.
           </span>
         </div>
       )}
@@ -262,13 +262,16 @@ export function NextStep({ props, set, paths, trigger }: {
 
 /** type: the step's, to suggest an answer name. always: the step can't be sent without waiting (a
  *  question). saves: what {{vars.<name>}} holds. Also says when the run goes on (NextStep). */
-export function Reply({ type, props, set, paths, saves, always, children }: {
+export function Reply<T extends string = WaitTimeout>({ type, props, set, paths, saves, always, timeouts, limit, children }: {
   type: string
-  props: Pick<WaitingProps, "wait_for_reply" | "reply_timeout" | "save_as"> & { pause?: Pause | null }
+  props: { wait_for_reply: boolean; reply_timeout: T; save_as: string; pause?: Pause | null }
   set: Set
   paths?: string
   saves: string
   always?: boolean
+  timeouts?: [T, string][]
+  /** Why the longest wait is what it is. */
+  limit?: string
   children?: React.ReactNode
 }) {
   const { saved } = useContext(Variables)
@@ -286,9 +289,9 @@ export function Reply({ type, props, set, paths, saves, always, children }: {
         <>
           <div className="flex flex-col gap-1.5">
             <span className={label}>No reply after</span>
-            <Segmented name="No reply after" value={props.reply_timeout} onPick={(v) => set({ reply_timeout: v })} options={TIMEOUTS} />
+            <Segmented name="No reply after" value={props.reply_timeout} onPick={(v) => set({ reply_timeout: v })} options={timeouts ?? (TIMEOUTS as [T, string][])} />
             <span className={hint}>
-              Their next message is the answer, even if it matches another flow’s keyword. At most 23 hours: after that only a template could reach them.
+              Their next message is the answer, even if it matches another flow’s keyword. {limit ?? "At most 23 hours: after that only a template could reach them."}
             </span>
           </div>
           <div className="flex flex-col rounded-[14px] shadow-[inset_0_0_0_1px_var(--op-line)] [&>button:first-child]:border-t-0">

@@ -99,7 +99,7 @@ async def settle_abandoned_flows():
     run was stopped between retries) show UNKNOWN instead of a pending clock forever."""
     for mid in await pending.flows_queued_before(utcnow() - ABANDONED_AFTER):
         async with AsyncSession(engine, expire_on_commit=False) as session:
-            await settle_sent(session, mid, "UNKNOWN", error="The send never finished; WhatsApp may or may not have it.")
+            await settle_sent(session, mid, "UNKNOWN", error="The send never finished; it may or may not have arrived.")
 
 
 async def cleanup():

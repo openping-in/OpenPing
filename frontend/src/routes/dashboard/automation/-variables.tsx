@@ -17,15 +17,22 @@ import {
 } from "@/components/ui/dropdown-menu"
 
 import { SAVE_AS_MAX, VARIABLES, type Catalog, type FlowNode, type FlowProps, type Graph, type WaitingProps } from "./-flow"
+import type { Channel } from "./-instagram-steps"
 
 export type VariableItem = { token: string; label: string }
 /** One saved answer: the step that asks, and the parts of the reply later steps can use. */
 export type Answer = { name: string; step: string; items: VariableItem[] }
-export type VariableScope = { answers: Answer[]; saved: string[] }
+/** instagram: people there have no phone number, and no template can reach them after 24 hours. */
+export type VariableScope = { answers: Answer[]; saved: string[]; instagram?: boolean }
 
 /** What each kind of reply keeps, by part ("" is the answer itself); mirrors messages.reply_of. */
 const ANSWER_PARTS: Record<string, [string, string][]> = {
   send_question: [["", "Their answer"]],
+  ig_question: [["", "Their answer"]],
+  ig_private_reply: [["", "Their reply"]],
+  ig_quick_replies: [["", "Reply they picked"]],
+  ig_buttons: [["", "Button they tapped"]],
+  ig_cards: [["", "Button they tapped"]],
   send_buttons: [["", "Button they tapped"], ["id", "Button’s reply ID"]],
   send_list: [["", "Row they picked"], ["id", "Row ID"], ["description", "Row description"]],
   send_location_request: [["", "Place"], ["latitude", "Latitude"], ["longitude", "Longitude"], ["name", "Place name"], ["address", "Place address"]],
@@ -58,6 +65,9 @@ const SUGGESTED: Record<string, string> = {
   send_question: "answer",
   send_buttons: "choice",
   send_list: "choice",
+  ig_quick_replies: "choice",
+  ig_buttons: "choice",
+  ig_cards: "choice",
   send_location_request: "location",
   send_flow: "form",
   send_address_request: "address",
@@ -87,14 +97,15 @@ function stepsBefore(graph: Graph, nodeId: string): Set<string> {
 }
 
 /** Answers this step can use: from steps on the way to it, or from any step while it isn't connected yet. */
-export function variableScope(graph: Graph, node: FlowNode | null, catalog: Catalog): VariableScope {
+export function variableScope(graph: Graph, node: FlowNode | null, catalog: Catalog, channel: Channel = "whatsapp"): VariableScope {
+  const instagram = channel === "instagram"
   const savers = graph.nodes.filter((n) => {
     const p = n.properties as Partial<WaitingProps> & { code_source?: string }
     // A one-time password step keeps the code it generates (SendOtpProperties).
     return ANSWER_PARTS[n.type] && (p.wait_for_reply || p.code_source === "generate") && p.save_as
   })
   const saved = [...new Set(savers.map((n) => (n.properties as WaitingProps).save_as))].sort()
-  if (!node) return { answers: [], saved }
+  if (!node) return { answers: [], saved, instagram }
   const before = stepsBefore(graph, node.id)
   const connected = before.size > 0
   const answers: Answer[] = []
@@ -114,7 +125,7 @@ export function variableScope(graph: Graph, node: FlowNode | null, catalog: Cata
     if (same) same.items.push(...items.filter((i) => !same.items.some((x) => x.token === i.token)))
     else answers.push({ name, step, items })
   }
-  return { answers, saved }
+  return { answers, saved, instagram }
 }
 
 export const Variables = createContext<VariableScope>({ answers: [], saved: [] })
@@ -153,7 +164,7 @@ export function VariablePicker({ value, onInsert }: { value: string; onInsert: (
         </DropdownMenuTrigger>
         <DropdownMenuContent className={menu}>
           <DropdownMenuLabel className={heading}>Contact</DropdownMenuLabel>
-          {VARIABLES.filter(([v]) => v.startsWith("contact.")).map(([v, name]) => (
+          {VARIABLES.filter(([v]) => v.startsWith("contact.") && !(scope.instagram && v === "contact.phone")).map(([v, name]) => (
             <DropdownMenuItem key={v} className={item} onSelect={() => put(v)}>{name}</DropdownMenuItem>
           ))}
           <DropdownMenuSeparator className="mx-1 my-1 bg-[var(--op-line-2)]" />
