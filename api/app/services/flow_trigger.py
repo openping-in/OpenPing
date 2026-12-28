@@ -4,6 +4,7 @@ rest of it runs."""
 
 from contextlib import nullcontext
 from datetime import datetime, timezone
+from decimal import Decimal
 
 from sqlmodel.ext.asyncio.session import AsyncSession
 from temporalio.common import WorkflowIDReusePolicy
@@ -21,11 +22,22 @@ from app.temporal.workflows.flow_workflow import FlowWorkflowInput
 from app.models.templates import utcnow
 from app.core.whatsapp_connection import active_scope
 from app.plugins import hooks
-from app.utils.node_catalog import NODE_CATALOG
+from app.utils.node_catalog import NODE_CATALOG, CatalogNode
 
 
 # Not a message from the contact: nothing to start a flow with.
 _NOT_MESSAGES = {"reaction", "system", "unsupported", "errors"}
+
+
+def _order_text(order: dict) -> str:
+    """A cart as {{trigger.text}}: "3 items, 1500.00 INR". WhatsApp sends product IDs, not names."""
+    items = order.get("product_items") or []
+    try:
+        count = sum(int(i["quantity"]) for i in items)
+        total = sum(int(i["quantity"]) * Decimal(str(i["item_price"])) for i in items)
+        return f"{count} {'item' if count == 1 else 'items'}, {total:.2f} {items[0]['currency']}"
+    except (KeyError, IndexError, TypeError, ValueError, ArithmeticError):
+        return "New order"
 
 
 def _text_and_source(message: dict) -> tuple[str, str] | None:
@@ -35,6 +47,8 @@ def _text_and_source(message: dict) -> tuple[str, str] | None:
     if kind in _NOT_MESSAGES:
         return None
     text, source = None, None
+    if kind == "order":
+        return _order_text(message.get("order") or {}), "order"
     if kind == "text":
         text, source = (message.get("text") or {}).get("body"), "text"
     elif kind == "button":
@@ -50,8 +64,18 @@ def _text_and_source(message: dict) -> tuple[str, str] | None:
     return (text, source) if text else ("", "other")
 
 
-def _takes_any_message(flow) -> bool:
-    return any(spec.kind == "trigger" and spec.any_message for node in flow.graph["nodes"] if (spec := NODE_CATALOG.get(node["type"])))
+def _trigger(flow) -> CatalogNode | None:
+    return next((s for node in flow.graph["nodes"] if (s := NODE_CATALOG.get(node["type"])) and s.kind == "trigger"), None)
+
+
+def _starts_on(flow, source: str) -> bool:
+    """Whether a message from `source` can start this flow; its trigger then reads the message."""
+    spec = _trigger(flow)
+    if spec is None:
+        return False
+    if spec.starts_on:
+        return spec.starts_on == source
+    return spec.any_message or source not in ("other", "order")
 
 
 def _sent_at(message: dict) -> str | None:
@@ -104,16 +128,19 @@ async def start_flows(session: AsyncSession, messages: list[tuple[str, dict]]) -
                 live[waba] = await FlowRepository(session).live()
         # A run asked them something: this is their answer, even if it also matches a keyword.
         # Switching a flow off doesn't stop its runs that are already waiting.
-        if await _answer_wait(session, client, phone_number_id, message):
-            continue
+        # An order isn't an answer: when a flow handles orders, it gets every one.
         parsed = _text_and_source(message)
+        takes_order = parsed is not None and parsed[1] == "order" and any(
+            (spec := _trigger(flow)) and spec.starts_on == "order" for flow in live[waba])
+        if not takes_order and await _answer_wait(session, client, phone_number_id, message):
+            continue
         if parsed is None:
             continue
         text, source = parsed
         # Stored by the inbox from the contact's WhatsApp profile, just before this runs.
         contact = await ContactService(ContactRepository(session)).find_by_phone(waba, str(message["from"]))
         for flow in live[waba]:
-            if not text and not _takes_any_message(flow):
+            if not _starts_on(flow, source):
                 continue
             try:
                 await client.start_workflow(

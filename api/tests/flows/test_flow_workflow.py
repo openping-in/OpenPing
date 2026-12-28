@@ -36,6 +36,11 @@ PAUSED = {**GRAPH, "nodes": [
     {**GRAPH["nodes"][0], "properties": {**GRAPH["nodes"][0]["properties"], "pause": {"amount": 5, "unit": "minutes"}}},
     {**GRAPH["nodes"][1], "properties": {**GRAPH["nodes"][1]["properties"], "pause": {"amount": 2, "unit": "days"}}},
     GRAPH["nodes"][2]]}
+ORDERED = {
+    "nodes": [{"id": "t", "type": "order_trigger", "properties": {}},
+              {"id": "m", "type": "send_text", "properties": {"text": "Got it: {{trigger.text}}"}}],
+    "edges": [{"source": "t", "source_port": "out", "target": "m"}],
+}
 failures: list[str] = []
 # What the inbox says about the contact's last message: set per run.
 latest_inbound: list[str | None] = [None]
@@ -78,6 +83,16 @@ async def main() -> int:
                 # Raw event bytes: payloads appear as stored (to_json would base64 them).
                 history = b"".join(e.SerializeToString() for e in (await handle.fetch_history()).events)
 
+                # An order needs no keyword: its trigger goes straight on to the first step.
+                before_order = post.await_count
+                await asyncio.wait_for(env.client.execute_workflow(
+                    FlowWorkflow.run,
+                    FlowWorkflowInput(graph=ORDERED, contact_phone="15550001111", message="3 items, 1500.00 INR",
+                                      source="order", phone_number_id="123"),
+                    id=f"flow-{uuid4()}", task_queue=queue,
+                ), timeout=30)
+                order_sends = [c.kwargs.get("json") for c in post.await_args_list[before_order:]]
+
                 async def paused_run(wrote_during_pause: bool):
                     """The contact wrote when the run started; maybe again during the 2-day pause."""
                     started = await env.get_current_time()
@@ -98,7 +113,8 @@ async def main() -> int:
                 kept_open = await paused_run(wrote_during_pause=True)
                 went_quiet = await paused_run(wrote_during_pause=False)
 
-    check("the template and the text step were sent", post.await_count == 2 + 2 + 1)
+    check("the template and the text step were sent", post.await_count == 2 + 1 + 2 + 1)
+    check("an order's flow sends its total", len(order_sends) == 1 and "Got it: 3 items, 1500.00 INR" in str(order_sends))
     check("each pause is one timer: 5 minutes after the trigger, 2 days after the template",
           kept_open[1] == [5 * 60, 2 * 24 * 3600] and went_quiet[1] == [5 * 60, 2 * 24 * 3600])
     check("the paused run went on only after the pauses", kept_open[2] >= timedelta(days=2, minutes=5))
