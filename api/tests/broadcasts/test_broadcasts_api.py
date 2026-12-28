@@ -799,6 +799,7 @@ async def broadcast_flow(client, stub, template_id, contact_ids, fail) -> None:
 
     await upload_flow(client, stub, template_id, fail)
     await lifecycle_flow(client, stub, template_id, contact_ids, fail)
+    await product_flow(client, stub, template_id, fail)
     await opt_out_flow(client, stub, template_id, contact_ids, fail)
     await inbox_thread_flow(client, stub, template_id, fail)
 
@@ -911,6 +912,37 @@ async def create(client, **overrides) -> dict:
     body = {"name": "Run", "template_id": None, "contact_ids": SEEDED, "variables": VARIABLES}
     body.update(overrides)
     return (await client.post("/broadcasts", json=body)).json()
+
+
+async def product_flow(client, stub, template_id, fail) -> None:
+    """A single-product template goes to everyone with the picked product and the account's own catalog."""
+    from app.core.db import engine
+    from app.services import catalog
+
+    async with AsyncSession(engine, expire_on_commit=False) as session:
+        sale = await session.get(Template, template_id)
+        made = Template(**sale.model_dump(exclude={"id", "name", "meta_template_id", "components"}), name=f"{TEMPLATE_NAME}_spm",
+                        meta_template_id=f"meta-{RUN}-spm",
+                        components={**STORED_COMPONENTS, "type": "SPM", "body": {"text": "Back in stock", "examples": []}, "buttons": []})
+        session.add(made)
+        await session.commit()
+        spm = made.id
+    listed = {t["id"]: t for t in (await client.get("/broadcasts/templates")).json()["templates"]}[str(spm)]
+    if not listed["sendable"] or listed["variables"]["products"] != {"min": 1, "max": 1}:
+        fail(f"a product template should be sendable with one product: {listed}")
+
+    async def linked(session, ids):
+        return {"id": "77", "name": "Shop"}, {i: {} for i in ids}
+
+    with patch.object(catalog, "_picked", linked):
+        if "a product from your catalog" not in str(await create(client, template_id=spm, variables={})):
+            fail("a product template without a product should be refused")
+        stub.calls.clear()
+        made = await create(client, template_id=spm, variables={"products": {"catalog_id": "other", "ids": ["tea"]}})
+        await drain()
+    header = {"type": "header", "parameters": [{"type": "product", "product": {"product_retailer_id": "tea", "catalog_id": "77"}}]}
+    if [c["components"] for c in stub.calls] != [[header], [header]]:
+        fail(f"product campaign: {made} {stub.calls}")
 
 
 async def lifecycle_flow(client, stub, template_id, contact_ids, fail) -> None:

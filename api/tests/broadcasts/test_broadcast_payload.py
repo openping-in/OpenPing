@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from app.utils.message_payload import (
     MissingValue,
     build_components,
+    check_variables,
     media_missing,
     media_outlives_upload,
     missing_variables,
@@ -265,6 +266,35 @@ check(
     "a template with components we cannot read is refused",
     "WhatsApp Manager" in (unsupported_reason({**positional, "unsupported": [{"type": "FLOW"}]}) or ""),
 )
+
+# --- catalog templates ------------------------------------------------------
+
+picked = {"body": {"1": "contact.name"}, "products": {"catalog_id": "77", "ids": ["tea", "mug"]}}
+hello = {"text": "Hi {{1}}", "examples": ["Ada"]}
+one, many, shop = (standard(type=kind, body=hello) for kind in ("SPM", "MPM", "CATALOG"))
+check("catalog templates are sendable", not any(unsupported_reason(t) for t in (one, many, shop)))
+check("a standard template takes no products", required_variables(positional)["products"] is None)
+check("product templates need a product, a catalog doesn't",
+      missing_variables(one, {"body": {"1": "x"}}) == missing_variables(many, {"body": {"1": "x"}}) == ["a product from your catalog"]
+      and missing_variables(shop, {"body": {"1": "x"}}) == [])
+check("a single product takes only one", missing_variables(one, picked) == ["at most 1 product"])
+built = build_components(one, picked, contact())
+check("a single product is the header", [c["type"] for c in built] == ["header", "body"] and built[0]["parameters"]
+      == [{"type": "product", "product": {"product_retailer_id": "tea", "catalog_id": "77"}}])
+check("several products are the button's sections", build_components(many, picked, contact())[-1] == {
+    "type": "button", "sub_type": "mpm", "index": "0", "parameters": [{"type": "action", "action": {
+        "thumbnail_product_retailer_id": "tea",
+        "sections": [{"title": "Products", "product_items": [{"product_retailer_id": "tea"}, {"product_retailer_id": "mug"}]}]}}]})
+check("a catalog's cover is optional", [c["type"] for c in build_components(shop, {"body": {"1": "x"}})] == ["body"]
+      and build_components(shop, picked, contact())[-1]["parameters"][0]["action"] == {"thumbnail_product_retailer_id": "tea"})
+check("the catalog never comes from the request, and repeats are dropped",
+      check_variables({"products": {"catalog_id": "someone-else", "ids": ["tea", "tea"]}}) == {"products": {"ids": ["tea"]}})
+for wrong in ("tea", {"ids": "tea"}, {"ids": [1]}, {"ids": [""]}, {"ids": [str(i) for i in range(31)]}):
+    try:
+        check_variables({"products": wrong})
+    except ValueError:
+        continue
+    raise SystemExit(f"FAIL  accepted products {wrong}")
 
 shown = {"header": {"format": "TEXT", "text": "Order {{1}}"}, "body": {"text": "Hi {{1}}, order {{2}}. Bye {{ 1 }}"},
          "footer": {"text": "Thanks"}}

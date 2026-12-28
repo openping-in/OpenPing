@@ -10,9 +10,12 @@ from sqlmodel import Field, SQLModel
 from app.models.contacts import phone_digits
 from app.schemas.templates import VARIABLE_PATTERN, variable_tokens
 
-# Only STANDARD has supported send-time inputs. Add other types only alongside the UI that collects
-# their required parameters.
-SUPPORTED_TYPES = {"STANDARD"}
+# Catalog templates -> (fewest, most) products picked when sending. A catalog's one is its cover.
+PRODUCT_TYPES = {"CATALOG": (0, 1), "MPM": (1, 30), "SPM": (1, 1)}
+
+# Types with supported send-time inputs. Add other types only alongside the UI that collects their
+# required parameters.
+SUPPORTED_TYPES = {"STANDARD", *PRODUCT_TYPES}
 
 # Header format -> the parameter type Meta wants for it.
 MEDIA_FORMATS = {"IMAGE": "image", "VIDEO": "video", "DOCUMENT": "document"}
@@ -87,7 +90,7 @@ def unsupported_reason(stored: dict | None) -> str | None:
         label = template_type.replace("_", " ").lower()
         return (
             f"Broadcasts cannot send {label} templates yet — they need "
-            "send-time parameters (cards, offers or catalog products) that "
+            "send-time parameters (cards or offers) that "
             "the broadcast form does not collect."
         )
 
@@ -98,6 +101,10 @@ def unsupported_reason(stored: dict | None) -> str | None:
         )
 
     return None
+
+
+def _product_ids(variables: dict | None) -> list[str]:
+    return ((variables or {}).get("products") or {}).get("ids") or []
 
 
 def required_variables(stored: dict | None) -> dict:
@@ -133,7 +140,9 @@ def required_variables(stored: dict | None) -> dict:
                 }
             )
 
+    products = PRODUCT_TYPES.get(stored.get("type") or "")
     return {
+        "products": {"min": products[0], "max": products[1]} if products else None,
         "parameter_format": "NAMED"
         if is_named(header_tokens or body_tokens)
         else "POSITIONAL",
@@ -211,6 +220,13 @@ def missing_variables(
         if not str(value or "").strip():
             missing.append(f"button {button['index'] + 1} value")
 
+    if limits := required["products"]:
+        count = len(_product_ids(variables))
+        if count < limits["min"]:
+            missing.append("a product from your catalog")
+        elif count > limits["max"]:
+            missing.append(f"at most {limits['max']} {'product' if limits['max'] == 1 else 'products'}")
+
     known = {*CONTACT_FIELDS, *columns}
     unknown = [
         spec
@@ -235,6 +251,12 @@ def build_components(
     stored = stored or {}
     variables = variables or {}
     components: list[dict] = []
+    template_type, products = stored.get("type"), _product_ids(variables)
+    if template_type in ("SPM", "MPM") and not products:
+        raise MissingValue("This template needs a product from your catalog")
+    if template_type == "SPM":
+        product = {"product_retailer_id": products[0], "catalog_id": variables["products"]["catalog_id"]}
+        components.append({"type": "header", "parameters": [{"type": "product", "product": product}]})
 
     header = stored.get("header") or {}
     header_format = header.get("format")
@@ -332,6 +354,14 @@ def build_components(
                 }
             )
 
+    if template_type in ("CATALOG", "MPM") and products:
+        action: dict = {"thumbnail_product_retailer_id": products[0]}
+        if template_type == "MPM":
+            action["sections"] = [{"title": "Products", "product_items": [{"product_retailer_id": i} for i in products]}]
+        # Meta's examples spell these "CATALOG" and "mpm".
+        components.append({"type": "button", "sub_type": "CATALOG" if template_type == "CATALOG" else "mpm", "index": "0",
+                           "parameters": [{"type": "action", "action": action}]})
+
     return components
 
 
@@ -368,6 +398,12 @@ def check_variables(value: dict) -> dict:
             raise ValueError(f"{section} variables must be an object")
         if any(item is not None and type(item) not in (str, int, float) for item in fields.values()):
             raise ValueError(f"{section} variable values must be text or numbers")
+    if value.get("products") is not None:
+        ids = value["products"].get("ids") if isinstance(value["products"], dict) else None
+        if not isinstance(ids, list) or len(ids) > 30 or any(not isinstance(i, str) or not 0 < len(i) <= 100 for i in ids):
+            raise ValueError("products needs ids: up to 30 product IDs from your catalog")
+        # Only the IDs: which catalog they are in is the server's to say (catalog.fill_products).
+        value = {**value, "products": {"ids": list(dict.fromkeys(ids))}}
     media_id = (value.get("header") or {}).get("media_id")
     if media_id is not None and str(media_id).strip() and not str(media_id).strip().isdigit():
         raise ValueError("header media_id must be a numeric WhatsApp media ID")
@@ -375,7 +411,7 @@ def check_variables(value: dict) -> dict:
 
 
 class TemplateVariables(SQLModel):
-    # {"header": {...}, "body": {...}, "buttons": {...}}; see payload.py.
+    # {"header": {...}, "body": {...}, "buttons": {...}, "products": {"ids": [...]}}
     variables: dict = Field(default_factory=dict)
 
     @field_validator("variables")

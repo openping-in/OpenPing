@@ -20,6 +20,7 @@ from app.schemas.catalog import ProductBody
 from app.utils import upload_reader
 from app.utils.image_convert import UPLOAD_LIMIT, to_whatsapp_image
 from app.utils.inbox_media import LocalObjects
+from app.utils.message_payload import required_variables
 
 PRODUCT_FIELDS = "retailer_id,name,description,price,currency,image_url,url,availability,condition,brand,review_status"
 # Meta takes up to 5,000 in one batch.
@@ -86,16 +87,32 @@ async def products(session: AsyncSession, *, q: str = "", ids: list[str] | None 
             "next_cursor": (paging.get("cursors") or {}).get("after") if paging.get("next") else None}
 
 
-async def message(session: AsyncSession, ids: list[str], text: str) -> tuple[dict, dict]:
-    """(WhatsApp's `interactive` for these products, what the thread shows)."""
-    ids = list(dict.fromkeys(ids))
+async def _picked(session: AsyncSession, ids: list[str]) -> tuple[dict, dict[str, dict]]:
+    """The linked catalog, and these products by ID; refused if one isn't in it."""
     with _meta_errors():
         meta, catalog = await _open(session)
         page = await meta.list_catalog_products(catalog["id"], fields="retailer_id,name,price", limit=100,
-                                                filter={"retailer_id": {"is_any": ids}})
+                                                filter={"retailer_id": {"is_any": ids}}) if ids else {}
     found = {item.get("retailer_id"): item for item in page.get("data") or []}
     if missing := [i for i in ids if i not in found]:
         raise HTTPException(422, f"No longer in your catalog: {', '.join(missing[:5])}")
+    return catalog, found
+
+
+async def fill_products(session: AsyncSession, stored: dict | None, variables: dict | None) -> dict:
+    """A template's variables with the catalog its products are in, once they are known to be there."""
+    variables = variables or {}
+    if not required_variables(stored)["products"]:
+        return variables
+    ids = (variables.get("products") or {}).get("ids") or []
+    catalog, _ = await _picked(session, ids)
+    return {**variables, "products": {"catalog_id": catalog["id"], "ids": ids}}
+
+
+async def message(session: AsyncSession, ids: list[str], text: str) -> tuple[dict, dict]:
+    """(WhatsApp's `interactive` for these products, what the thread shows)."""
+    ids = list(dict.fromkeys(ids))
+    catalog, found = await _picked(session, ids)
     text = text.strip() or f"Take a look at {'this product' if len(ids) == 1 else 'these products'}"
     interactive = {"type": "product", "body": {"text": text}, "action": {"catalog_id": catalog["id"], "product_retailer_id": ids[0]}}
     if len(ids) > 1:

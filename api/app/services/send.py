@@ -57,7 +57,8 @@ def _unused(required: dict, variables: dict) -> list[str]:
     if required["header"]["location"]:
         header |= {"latitude", "longitude", "name", "address"}
     places = {"header": header, "body": set(required["body"]["tokens"]), "buttons": {str(b["index"]) for b in required["buttons"]}}
-    unknown = [section for section, values in variables.items() if values and section not in places]
+    sections = {*places, "products"} if required["products"] else places
+    unknown = [section for section, values in variables.items() if values and section not in sections]
     return unknown + [f"{section}.{key}" for section, known in places.items() for key, value in (variables.get(section) or {}).items()
                       if str(value or "").strip() and str(key) not in known]
 

@@ -114,7 +114,8 @@ async def stage(session, cid, actor, body):
         template = await TemplateService(TemplateRepository(session)).get(body["template_id"])
         try:
             # Resolved once here, so the stored request rebuilds to the same dispatch later.
-            body = {**body, "variables": await with_sample_media(template, body.get("variables"), conversation.phone_number_id)}
+            variables = await with_sample_media(template, body.get("variables"), conversation.phone_number_id)
+            body = {**body, "variables": await catalog.fill_products(session, template.components, variables)}
         except MissingValue as error:
             raise HTTPException(422, str(error)) from error
     dispatch = await build_dispatch(session, conversation, body)  # reject bad template values before storing

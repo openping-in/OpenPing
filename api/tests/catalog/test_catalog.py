@@ -87,6 +87,13 @@ async def messages():
     assert many["action"]["sections"][0]["product_items"] == [{"product_retailer_id": "shoe-1"}, {"product_retailer_id": "cap"}]
     assert "gone" in await refused(meta, catalog.message(None, ["cap", "gone"], ""), 422)
 
+    # A template's products are checked, and get the account's own catalog.
+    asked = {"body": {"1": "Hi"}, "products": {"ids": ["cap"]}}
+    assert await with_meta(meta, catalog.fill_products(None, {"type": "MPM"}, asked)) == {**asked, "products": {"catalog_id": "77", "ids": ["cap"]}}
+    assert "gone" in await refused(meta, catalog.fill_products(None, {"type": "SPM"}, {"products": {"ids": ["gone"]}}), 422)
+    calls = len(meta.calls)
+    assert await with_meta(meta, catalog.fill_products(None, {"type": "STANDARD"}, {"body": {}})) == {"body": {}} and len(meta.calls) == calls
+
 
 def product(**changes):
     return ProductBody(**{"name": " Shoe ", "description": "Red", "price": "1499.50", "currency": "INR",
