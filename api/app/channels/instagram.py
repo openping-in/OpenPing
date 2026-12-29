@@ -158,8 +158,8 @@ async def handle(session, account: ChannelAccount, event: dict, received_at: dat
     elif isinstance(event.get("referral"), dict) and sender and sender != account.external_id:
         # They opened the chat from a link, which allows a reply for 24 hours as writing does.
         chat, at = await conversation(session, account, sender), _when(event, received_at)
-        if chat is None:
-            # Meta knows the chat, but it is from before this account was connected here.
+        if chat is None or chat.last_inbound_at is None:
+            # Meta knows the chat, but here it is new, or has only what we sent.
             await _meet(session, account, sender)
             chat = await conversation(session, account, sender)
         if at:
@@ -203,7 +203,7 @@ async def _received(session, account, person, mid, message, sent_at, received_at
         return
     chat = await conversation(session, account, person)
     # Someone we only know from a comment or a link has no profile we may read until they write.
-    known = chat and chat.last_inbound_at and chat.profile_name != NO_NAME
+    known = chat and chat.last_inbound_at and chat.profile_name not in ("", NO_NAME)
     name = chat.profile_name if known else await _meet(session, account, person)
     for i, (_, content, file) in enumerate(_parts(message)):
         await inbox.receive(session, account, address=person, provider_message_id=mid if i == 0 else f"{mid}#{i}", content=content,
@@ -223,7 +223,7 @@ async def _meet(session, account, person) -> str:
     username = str(known.get("username") or "") or None
     name = str(known.get("name") or username or NO_NAME)
     chat = await _start(session, account, person, name, username)
-    if name != NO_NAME and chat.profile_name in (username, NO_NAME):
+    if name != NO_NAME and chat.profile_name in (username, NO_NAME, ""):
         before, chat.profile_name = chat.profile_name, storable(name)[:256]
         session.add(chat)
         contact = await session.get(Contact, chat.contact_id) if chat.contact_id else None

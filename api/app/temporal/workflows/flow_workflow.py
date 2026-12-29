@@ -14,6 +14,7 @@ with workflow.unsafe.imports_passed_through():
         InstagramStepInput,
         follows_us,
         hand_to_team,
+        may_go_on,
         reply_to_comment,
         send_instagram_step,
     )
@@ -141,6 +142,13 @@ class FlowWorkflow:
             )
             return "out" if matched else None
         if (run := NODE_CATALOG[node["type"]].run) is not None:
+            if data.channel == INSTAGRAM:
+                try:
+                    await workflow.execute_activity(may_go_on, InstagramStepInput(
+                        data.phone_number_id, data.contact_phone, started_at=workflow.info().start_time.isoformat()), **ACTIVITY_OPTIONS)
+                except ActivityError as error:
+                    workflow.logger.info("Run ended before step %s: %s", node["id"], error.cause or error)
+                    return None
             return await run(props, replace(data, variables=self._variables(data)))
         if NODE_CATALOG[node["type"]].group == "templates":
             return await self._send_template(node, data)

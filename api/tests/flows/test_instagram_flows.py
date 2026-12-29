@@ -31,7 +31,7 @@ from app.models.templates import utcnow
 from app.plugins import hooks
 from app.services import contact_links, instagram_flows
 from app.temporal.activities.flow_waits import clear_wait, last_inbound, register_wait
-from app.temporal.activities.instagram_steps import ACTIVITIES, InstagramStepInput, follows_us, hand_to_team, reply_to_comment, send_instagram_step
+from app.temporal.activities.instagram_steps import ACTIVITIES, InstagramStepInput, follows_us, hand_to_team, may_go_on, reply_to_comment, send_instagram_step
 from app.temporal.client import FLOW_TASK_QUEUE
 from app.temporal.workflows.flow_workflow import FlowWorkflow
 from app.workers import inbox_sender as sender
@@ -305,7 +305,7 @@ async def run():
             check("the waiting flow doesn't answer over them", await until(1, 1) == [])
             late = InstagramStepInput(account["id"], "701", "ig_text", {"text": "Still there?"}, started_at=(stopped.flows_stopped_at - timedelta(minutes=1)).isoformat())
             late.comment_id, late.properties = "c0", {"text": "Still there?", "texts": ["Still there?"], "pause": "7d"}
-            for step in (send_instagram_step, reply_to_comment, follows_us, hand_to_team):
+            for step in (send_instagram_step, reply_to_comment, follows_us, hand_to_team, may_go_on):
                 try:
                     await ActivityEnvironment().run(step, late)
                     raise AssertionError(f"{step.__name__} ran after the team took over")
@@ -372,6 +372,13 @@ async def run():
             answers["802"] = {"name": "Zoya", "username": "zoya"}
             await deliver(webhook(said("z1", "hi", "802")))
             check("whose name shows once they write", (await chat("802")).profile_name == "Zoya")
+            settings.instagram_enabled = False
+            try:
+                await ActivityEnvironment().run(hand_to_team, InstagramStepInput(account["id"], "802", "ig_handoff", {"pause": "7d"}))
+                raise AssertionError("handed over while flows are off")
+            except ApplicationError as error:
+                check("a run left waiting ends once flows are off", error.type == "Stopped" and (await chat("802")).flows_paused_until is None)
+            settings.instagram_enabled = True
             calls.clear()
             await deliver(webhook(event("801", message={"mid": "s1", "attachments": [{"type": "story_mention", "payload": {"url": "https://x.test/s"}}]})))
             check("a story mention is thanked", (await until(1))[-1] == ("801", {"text": "Thanks for the mention"}))

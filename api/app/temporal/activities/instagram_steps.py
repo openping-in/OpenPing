@@ -2,7 +2,8 @@
 its copy from Meta is known as ours. Each step makes one call at most: one that may have arrived is
 never repeated, and the flow takes the step's error path.
 
-An ApplicationError of type "Stopped" means someone on the team took the chat over: the run ends."""
+An ApplicationError of type "Stopped" ends the run: someone on the team took the chat over, or flows may no
+longer run on this account."""
 
 import asyncio
 import shutil
@@ -63,7 +64,7 @@ def _refused(message: str, kind: str = "Refused") -> ApplicationError:
 async def _connected(session: AsyncSession, account_id: str) -> tuple[ChannelAccount, str]:
     account = await ChannelRepository(session).get(account_id)
     if not await instagram.runs_flows(session, account):
-        raise _refused("Reconnect this Instagram account to send")
+        raise _refused("Flows can't run on this Instagram account now", "Stopped")
     return account, (await session.get(InstagramConnection, account_id)).access_token
 
 
@@ -198,8 +199,8 @@ async def follows_us(data: InstagramStepInput) -> bool:
 @activity.defn
 async def hand_to_team(data: InstagramStepInput) -> None:
     async with AsyncSession(_engine(), expire_on_commit=False) as session:
-        account = await ChannelRepository(session).get(data.account_id)
-        conversation = account and await instagram.conversation(session, account, data.person)
+        account, _ = await _connected(session, data.account_id)
+        conversation = await instagram.conversation(session, account, data.person)
         if conversation is None:
             return
         conversation = await InboxRepository(session).lock_conversation(conversation.id, reload=True)
@@ -209,4 +210,12 @@ async def hand_to_team(data: InstagramStepInput) -> None:
         await session.commit()
 
 
-ACTIVITIES = (send_instagram_step, reply_to_comment, follows_us, hand_to_team)
+@activity.defn
+async def may_go_on(data: InstagramStepInput) -> None:
+    """Asked before a plugin's step, which knows nothing of takeovers."""
+    async with AsyncSession(_engine()) as session:
+        account, _ = await _connected(session, data.account_id)
+        _still_ours(await instagram.conversation(session, account, data.person), data)
+
+
+ACTIVITIES = (send_instagram_step, reply_to_comment, follows_us, hand_to_team, may_go_on)

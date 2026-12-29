@@ -38,6 +38,8 @@ class FlowService:
                     text = "The chosen file is gone; choose another"
                 elif node["properties"].get("voice") and media.mime != "audio/ogg":
                     text = "Voice messages need an OGG (Opus) file"
+                elif channel == INSTAGRAM and kind not in INSTAGRAM_SENDS:
+                    continue  # its step can't be used there at all, which problems() says
                 elif channel == INSTAGRAM and media.mime not in INSTAGRAM_SENDS[kind][0]:
                     text = INSTAGRAM_SENDS[kind][1]
                 elif channel == INSTAGRAM and media.size > INSTAGRAM_LIMITS[kind]:
