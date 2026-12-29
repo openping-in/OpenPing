@@ -1,8 +1,9 @@
 import { allTemplates } from "@/lib/all-templates"
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router"
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { toast } from "sonner"
 
+import { ChannelIcon } from "@/components/channel-icon"
 import { confirmAction } from "@/components/op"
 
 import { Canvas, DRAG_TYPE, type Selection } from "./-canvas"
@@ -10,6 +11,7 @@ import {
   ICONS,
   MEDIA_NODES,
   api,
+  catalogFor,
   checkGraph,
   newId,
   portsOf,
@@ -25,6 +27,8 @@ import {
   starterGraph,
 } from "./-flow"
 import { Inspector, Switch } from "./-inspector"
+import { FlowAccount, useAccounts } from "./-instagram"
+import { OWN_HINTS, lockedChannel, nodeChannel, switchedTrigger, type Channel, type NodeChannel } from "./-instagram-steps"
 import { TEMPLATE_STEPS } from "./-template-steps"
 import { Variables, variableScope } from "./-variables"
 
@@ -37,9 +41,16 @@ function FlowBuilder() {
   const navigate = useNavigate()
   const isNew = id === NEW_FLOW
   const [flow, setFlow] = useState<Flow | null>(null)
-  const [catalog, setCatalog] = useState<Catalog>({})
+  const [allSteps, setAllSteps] = useState<Catalog>({})
+  const [channel, setChannel] = useState<Channel>("whatsapp")
+  const [accountId, setAccountId] = useState<string | null>(null)
+  const [channelFilter, setChannelFilter] = useState<"all" | NodeChannel>("all")
+  const accounts = useAccounts()
+  const catalog = useMemo(() => catalogFor(allSteps, channel), [allSteps, channel])
   const [templates, setTemplates] = useState<Template[]>([])
   const [graph, setGraph] = useState<Graph>({ nodes: [], edges: [] })
+  const locked = useMemo<Channel | null>(() => (isNew ? lockedChannel(graph, allSteps) : flow?.channel ?? null), [isNew, graph, allSteps, flow])
+  const hasInstagram = useMemo(() => Object.values(allSteps).some((c) => c.channels.includes("instagram")), [allSteps])
   const [name, setName] = useState("")
   const [dirty, setDirty] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -65,11 +76,13 @@ function FlowBuilder() {
       .then(([loaded, c, t]) => {
         if (cancelled) return
         // Nothing exists on the server yet: this is what the first save creates.
-        const f: Flow = loaded ?? { id, name: "Untitled flow", status: "draft", graph: starterGraph(c), problems: [], updated_at: "" }
+        const f: Flow = loaded ?? { id, name: "Untitled flow", status: "draft", channel: "whatsapp", account_id: null, graph: starterGraph(c), problems: [], updated_at: "" }
         setFlow(f)
         setGraph(f.graph)
         setName(f.name)
-        setCatalog(c)
+        setAllSteps(c)
+        setChannel(f.channel)
+        setAccountId(f.account_id)
         setTemplates(t)
         const kinds = new Set(
           f.graph.nodes.filter((n) => MEDIA_NODES[n.type] && (n.properties as MediaProps).media_id).map((n) => MEDIA_NODES[n.type]),
@@ -99,13 +112,13 @@ function FlowBuilder() {
     if (!graph.nodes.length) return
     let cancelled = false
     const timer = setTimeout(() => {
-      checkGraph(graph).then((found) => !cancelled && setProblems(found))
+      checkGraph(graph, channel).then((found) => !cancelled && setProblems(found))
     }, 350)
     return () => {
       cancelled = true
       clearTimeout(timer)
     }
-  }, [graph, media])
+  }, [graph, media, channel])
   const node = graph.nodes.find((n) => n.id === selection.node) ?? null
 
   const edit = (next: Graph) => {
@@ -113,9 +126,24 @@ function FlowBuilder() {
     setDirty(true)
   }
 
+  // A flow has one trigger: picking another replaces it in place, keeping what it leads to.
+  const switchTrigger = (type: string, sourceCatalog: Catalog) => {
+    const old = graph.nodes.find((n) => allSteps[n.type]?.kind === "trigger")
+    if (!old || old.type === type) return
+    edit({ ...graph, nodes: graph.nodes.map((n) => (n.id === old.id ? switchedTrigger(n, type, sourceCatalog) : n)) })
+    setSelection({ node: old.id, edge: null })
+  }
+
   const addStep = (type: string, at?: { x: number; y: number }) => {
-    const entry = catalog[type]
-    if (!entry || entry.kind === "trigger") return
+    const entry = allSteps[type]
+    if (!entry) return
+    const only = entry.channels.length === 1 ? entry.channels[0] : null
+    if (only && locked && locked !== only) return
+    if (only && only !== channel) {
+      setChannel(only)
+      if (only === "whatsapp") setAccountId(null)
+    }
+    if (entry.kind === "trigger") return switchTrigger(type, allSteps)
     const lowest = graph.nodes.reduce((a, n) => (n.position.y > a.position.y ? n : a), graph.nodes[0])
     // Far enough below the lowest card to clear its port labels.
     const position = at ?? { x: lowest?.position.x ?? 0, y: (lowest?.position.y ?? 0) + 260 }
@@ -129,7 +157,7 @@ function FlowBuilder() {
     try {
       if (isNew) {
         const { status, ...fields } = patch
-        const made = await api<Flow>("/flows", { method: "POST", body: JSON.stringify(fields) })
+        const made = await api<Flow>("/flows", { method: "POST", body: JSON.stringify({ ...fields, channel }) })
         setDirty(false)
         try {
           // Created as a draft first, so a refused go-live still leaves the work saved.
@@ -152,7 +180,7 @@ function FlowBuilder() {
   }
 
   const saveDraft = async () => {
-    const fields = { name: name.trim() || "Untitled flow", graph }
+    const fields = { name: name.trim() || "Untitled flow", graph, account_id: accountId }
     // People save and forget to switch it on, so offer it. Closing the dialog still saves.
     if (flow?.status !== "live" && !problems.size && await confirmAction(
       "Turn this flow on?",
@@ -171,7 +199,7 @@ function FlowBuilder() {
       return
     }
     // Going live saves the canvas too, so what runs is what you see.
-    return save({ name: name.trim() || "Untitled flow", graph, status: "live" }, "Flow is live")
+    return save({ name: name.trim() || "Untitled flow", graph, account_id: accountId, status: "live" }, "Flow is live")
   }
 
   if (loadError) {
@@ -185,8 +213,12 @@ function FlowBuilder() {
   if (!flow) return <div className="flex flex-1 items-center justify-center text-sm text-[var(--op-muted)]">Loading flow…</div>
 
   const live = flow.status === "live"
-  const steps = graph.nodes.filter((n) => catalog[n.type]?.kind !== "trigger").length
-  const group = (g: CatalogEntry["group"]) => Object.entries(catalog).filter(([, c]) => c.group === g)
+  const steps = graph.nodes.filter((n) => allSteps[n.type]?.kind !== "trigger").length
+  const visibleSections: NodeChannel[] = channelFilter === "all"
+    ? (hasInstagram ? ["neutral", "whatsapp", "instagram"] : ["neutral", "whatsapp"])
+    : [channelFilter]
+  const sectionItems = (ch: NodeChannel) => Object.entries(allSteps).filter(([, c]) => nodeChannel(c) === ch)
+  const groupIn = (items: [string, CatalogEntry][], g: CatalogEntry["group"]) => items.filter(([, c]) => c.group === g)
 
   return (
     <div className="flex flex-1 flex-col gap-3 p-3">
@@ -237,7 +269,16 @@ function FlowBuilder() {
                 <span className="rounded-md bg-[var(--op-peach-2)] px-[7px] py-0.5 text-[11px] font-semibold text-[var(--op-rust)] shadow-[inset_0_0_0_1px_var(--op-peach-line)]">Unsaved changes</span>
               )}
             </div>
-            <div className="mt-0.5 px-1.5 text-xs text-[var(--op-muted)]">Flow · 1 trigger · {steps} {steps === 1 ? "step" : "steps"}</div>
+            <div className="mt-0.5 flex items-center gap-1.5 px-1.5 text-xs text-[var(--op-muted)]">
+              <FlowAccount
+                channel={channel}
+                accounts={accounts ?? []}
+                value={accountId}
+                onChange={(next) => { setAccountId(next); setDirty(true) }}
+                onChannelChange={isNew && !locked && hasInstagram ? (next) => { setChannel(next); if (next === "whatsapp") setAccountId(null) } : undefined}
+              />
+              · {steps} {steps === 1 ? "step" : "steps"}
+            </div>
           </div>
         </div>
 
@@ -275,50 +316,72 @@ function FlowBuilder() {
       </header>
 
       <div className="flex h-[calc(100dvh-190px)] min-h-[560px] gap-3 rounded-3xl">
-        <aside aria-label="Steps library" className="flex w-[220px] flex-none flex-col gap-0.5 overflow-y-auto rounded-[22px] border border-[var(--op-line)] bg-[var(--op-card)] px-2.5 py-3.5">
-          <div className="op-display px-2 pt-0.5 pb-2.5 text-base font-semibold tracking-[-0.02em]">Steps</div>
-          <PaletteGroup title="Triggers" count={group("triggers").length}>
-            {group("triggers").map(([type, c]) => (
-              <PaletteItem key={type} type={type} entry={c} tag="In use" hint="A flow has exactly one trigger" disabled />
-            ))}
-          </PaletteGroup>
-          <PaletteGroup title="Messages" count={group("messages").length}>
-            {group("messages").map(([type, c]) => (
-              <PaletteItem
-                key={type}
-                type={type}
-                entry={c}
-                tag={c.tag}
-                hint={`${MESSAGE_HINTS[type] ?? c.label}. Sends only within 24 hours of the contact's last message. Drag onto the canvas, or click to add`}
-                onAdd={() => addStep(type)}
-              />
-            ))}
-          </PaletteGroup>
-          <PaletteGroup title="Interactive" count={group("interactive").length}>
-            {group("interactive").map(([type, c]) => (
-              <PaletteItem
-                key={type}
-                type={type}
-                entry={c}
-                tag={c.tag}
-                hint={`${MESSAGE_HINTS[type] ?? c.label}. ${TAG_HINTS[c.tag] ?? ""} Drag onto the canvas, or click to add`}
-                onAdd={() => addStep(type)}
-              />
-            ))}
-          </PaletteGroup>
-          <PaletteGroup title="Templates" count={group("templates").length}>
-            {group("templates").map(([type, c]) => (
-              <PaletteItem
-                key={type}
-                type={type}
-                entry={c}
-                tag={c.tag}
-                hint={`${TEMPLATE_STEPS[type]?.hint ?? c.label}. An approved template, sendable anytime. Drag onto the canvas, or click to add`}
-                onAdd={() => addStep(type)}
-              />
-            ))}
-          </PaletteGroup>
-          <p className="m-0 px-2 pt-3 text-xs leading-relaxed text-[var(--op-muted)]">Delays, conditions and hand-over are coming next.</p>
+        <aside aria-label="Steps library" className="flex w-[240px] flex-none flex-col gap-0.5 overflow-y-auto rounded-[22px] border border-[var(--op-line)] bg-[var(--op-card)] px-2.5 py-3.5">
+          <div className="op-display px-2 pt-0.5 pb-1.5 text-base font-semibold tracking-[-0.02em]">Steps</div>
+          {hasInstagram && (
+            <div role="tablist" aria-label="Filter steps by channel" className="mx-1 mb-2 grid grid-cols-4 gap-0.5 rounded-full bg-[var(--op-field)] p-0.5">
+              {([["all", "All"], ["whatsapp", "WhatsApp"], ["instagram", "Instagram"], ["neutral", "Neutral"]] as const).map(([key, title]) => (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={channelFilter === key}
+                  title={title}
+                  onClick={() => setChannelFilter(key)}
+                  className={`flex min-h-7 cursor-pointer items-center justify-center gap-1 rounded-full border-0 px-1.5 text-[11px] font-semibold ${channelFilter === key ? "bg-[var(--op-card)] text-[var(--op-ink)] shadow-[0_1px_2px_rgba(20,20,20,0.08)]" : "bg-transparent text-[var(--op-muted)] hover:text-[var(--op-ink)]"}`}
+                >
+                  {key === "all" ? "All" : key === "neutral" ? "Shared" : <ChannelIcon channel={key} size={13} />}
+                </button>
+              ))}
+            </div>
+          )}
+          {visibleSections.map((sec) => {
+            const items = sectionItems(sec)
+            if (!items.length) return null
+            const incompatible = sec !== "neutral" && locked !== null && locked !== sec
+            const secTitle = sec === "whatsapp" ? "WhatsApp" : sec === "instagram" ? "Instagram" : "Shared"
+            return (
+              <div key={sec} className={`flex flex-col gap-0.5 ${incompatible ? "opacity-50" : ""}`}>
+                <div className="mt-2 flex items-center gap-1.5 px-2 pt-1 text-[11px] font-bold tracking-[0.04em] text-[var(--op-muted)] uppercase">
+                  <ChannelIcon channel={sec} size={13} />
+                  <span className="flex-1">{secTitle}</span>
+                  <span>{items.length}</span>
+                </div>
+                {OSS_GROUPS.map(([g, label]) => {
+                  const list = groupIn(items, g)
+                  if (!list.length) return null
+                  return (
+                    <PaletteGroup key={`${sec}-${g}`} title={label} count={list.length} defaultOpen={!incompatible}>
+                      {list.map(([type, c]) => {
+                        const inUse = c.kind === "trigger" && graph.nodes.some((n) => n.type === type)
+                        const disabled = inUse || incompatible
+                        const hint = incompatible
+                          ? `This flow is for ${locked === "instagram" ? "Instagram" : "WhatsApp"}. ${isNew ? "Remove channel-specific steps or start a new flow" : "Create a new flow"} to use ${secTitle} steps.`
+                          : inUse
+                            ? "A flow has exactly one trigger"
+                            : c.kind === "trigger"
+                              ? `${OWN_HINTS[type] ?? c.label}. Replaces the trigger in use`
+                              : c.group === "templates"
+                                ? `${TEMPLATE_STEPS[type]?.hint ?? c.label}. An approved template, sendable anytime. Drag onto the canvas, or click to add`
+                                : `${MESSAGE_HINTS[type] ?? OWN_HINTS[type] ?? c.label}. ${TAG_HINTS[c.tag] ?? ""} Drag onto the canvas, or click to add`
+                        return (
+                          <PaletteItem
+                            key={type}
+                            type={type}
+                            entry={c}
+                            tag={inUse ? "In use" : c.tag}
+                            hint={hint}
+                            disabled={disabled}
+                            onAdd={() => addStep(type)}
+                          />
+                        )
+                      })}
+                    </PaletteGroup>
+                  )
+                })}
+              </div>
+            )
+          })}
         </aside>
 
         <Canvas
@@ -333,8 +396,11 @@ function FlowBuilder() {
           onDropStep={addStep}
         />
 
-        <Variables.Provider value={variableScope(graph, node, catalog)}>
+        <Variables.Provider value={variableScope(graph, node, catalog, channel)}>
           <Inspector
+            channel={channel}
+            accounts={accounts ?? []}
+            accountId={accountId}
             node={node}
             catalog={catalog}
             templates={templates}
@@ -392,8 +458,17 @@ const TAG_HINTS: Record<string, string> = {
   India: "Only for businesses in India messaging Indian numbers. Sends within 24 hours of the contact's last message.",
 }
 
-function PaletteGroup({ title, count, children }: { title: string; count: number; children: React.ReactNode }) {
-  const [open, setOpen] = useState(true)
+const OSS_GROUPS: [CatalogEntry["group"], string][] = [
+  ["triggers", "Triggers"],
+  ["comments", "Comments"],
+  ["messages", "Messages"],
+  ["interactive", "Interactive"],
+  ["templates", "Templates"],
+  ["logic", "Logic"],
+]
+
+function PaletteGroup({ title, count, defaultOpen = true, children }: { title: string; count: number; defaultOpen?: boolean; children: React.ReactNode }) {
+  const [open, setOpen] = useState(defaultOpen)
   return (
     <>
       <button
@@ -420,6 +495,7 @@ function PaletteItem({ type, entry, tag, hint, disabled, onAdd }: {
   onAdd?: () => void
 }) {
   const tile = tileStyle(entry)
+  const ch = nodeChannel(entry)
   return (
     <button
       type="button"
@@ -431,12 +507,13 @@ function PaletteItem({ type, entry, tag, hint, disabled, onAdd }: {
       onClick={onAdd}
       disabled={disabled}
       title={hint}
-      className="flex min-h-10 cursor-grab items-center gap-2.5 rounded-xl border-0 bg-transparent px-2 text-left text-[13px] font-medium text-[var(--op-ink)] hover:bg-[var(--op-chip)] disabled:cursor-default disabled:hover:bg-transparent"
+      className="flex min-h-10 cursor-grab items-center gap-2 rounded-xl border-0 bg-transparent px-2 text-left text-[13px] font-medium text-[var(--op-ink)] hover:bg-[var(--op-chip)] disabled:cursor-default disabled:hover:bg-transparent"
     >
       <span className="flex size-[30px] flex-none items-center justify-center" style={{ borderRadius: tile.radius, background: tile.background }}>
         <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke={tile.ink} strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={ICONS[type] ?? ICONS.send_template_message} /></svg>
       </span>
-      <span className="flex-1">{entry.label}</span>
+      <span className="min-w-0 flex-1 truncate">{entry.label}</span>
+      <ChannelIcon channel={ch} size={12} />
       {tag === "24h" ? (
         <span className="rounded-[5px] bg-[var(--op-peach-2)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--op-rust)]">24h</span>
       ) : (

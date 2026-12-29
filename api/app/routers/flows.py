@@ -5,7 +5,7 @@ from app.models.ids import Id
 from app.core.db import get_session
 from app.controllers import flows as controller
 from app.utils import flow_media as media
-from app.schemas.flows import FlowGraph, FlowWorkflowCreate, FlowWorkflowUpdate
+from app.schemas.flows import FlowChannel, FlowGraph, FlowWorkflowCreate, FlowWorkflowUpdate
 from app.services.flows import FlowService, get_flow_service
 
 router = APIRouter(prefix="/flows", tags=["flows"])
@@ -44,10 +44,21 @@ async def catalog_products(catalog_id: str, q: str = Query(default="", max_lengt
     return await controller.catalog_products(session, catalog_id, q)
 
 
+@router.get("/meta/accounts")
+async def flow_accounts(session: AsyncSession = Depends(get_session)):
+    return await controller.accounts(session)
+
+
+@router.get("/meta/instagram-posts")
+async def flow_instagram_posts(account_id: Id, after: str | None = Query(default=None, max_length=1024), session: AsyncSession = Depends(get_session)):
+    return await controller.instagram_posts(session, account_id, after)
+
+
 # Problems for a graph being edited, so the builder shows them as you go.
 @router.post("/check")
-async def check_graph(request: Request, body: FlowGraph, service: FlowService = Depends(get_flow_service)):
-    return await controller.check(request, body, service)
+async def check_graph(request: Request, body: FlowGraph, channel: FlowChannel = Query(default="whatsapp"),
+                      service: FlowService = Depends(get_flow_service)):
+    return await controller.check(request, body, service, channel)
 
 
 @router.get("/media")

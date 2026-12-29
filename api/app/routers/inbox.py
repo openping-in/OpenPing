@@ -41,6 +41,12 @@ async def inbox_posts(cid: Id, after: str | None = Query(default=None, max_lengt
     return await controller.posts(session, cid, after)
 
 
+@router.post("/conversations/{cid}/resume-flows")
+async def resume_conversation_flows(cid: Id, session: AsyncSession = Depends(inbox_session)):
+    """Let flows answer this chat again, before the pause a team reply started is over."""
+    return await controller.resume_flows(session, cid)
+
+
 @router.post("/conversations/{cid}/read")
 async def read(cid: Id, body: ReadBody, background: BackgroundTasks, session: AsyncSession = Depends(inbox_session)):
     return await controller.read(session, background, cid, body.through_seq)

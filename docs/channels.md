@@ -43,11 +43,16 @@ Off by default. Set `INSTAGRAM_ENABLED=true`.
 1. Use an Instagram Business or Creator account. In the Instagram app, allow access to messages for connected
    tools (Settings → Messages and story replies → Message controls).
 2. In your Meta app, add Instagram and open **API setup with Instagram login**. Add the account and generate
-   its token, with `instagram_business_basic` and `instagram_business_manage_messages`.
+   its token, with `instagram_business_basic`, `instagram_business_manage_messages` and, for flows,
+   `instagram_business_manage_comments`. Meta asks for that last one to report comments, and also replies your
+   team types in the Instagram app, which stop a chat's flows.
 3. In OpenPing, open **Settings → Instagram** and paste the token and the Instagram app secret.
 4. Paste the webhook URL and verify token shown there into the same Meta page, and subscribe to `messages`,
-   `messaging_postbacks`, `messaging_seen` and `message_reactions`. The URL must be public HTTPS
-   (`PUBLIC_API_URL`).
+   `messaging_postbacks`, `messaging_seen`, `message_reactions`, `messaging_referral` (links and ads),
+   `comments` and `message_echoes` (replies typed in the Instagram app). The URL must be public HTTPS (`PUBLIC_API_URL`).
+
+An account connected before flows could answer comments needs a new token with the comments permission: paste it in
+the same place. Until then its flows still answer messages.
 
 | | |
 | --- | --- |
@@ -62,4 +67,29 @@ hour, or 30 days for a card's picture. Limits are Meta's: JPEG, PNG or GIF up to
 AAC, M4A or WAV audio, and PDF up to 25 MB. Files can't have a caption, so the inbox sends the text as the next message.
 Meta shows quick replies and cards in the phone app, not on desktop.
 
-Instagram has no location or contact messages. Not yet: Instagram in broadcasts or automations.
+Instagram has no location or contact messages, and nothing like broadcasts to people who haven't written.
+
+## Flows on Instagram
+
+A flow runs on one channel. A new one asks which, once an Instagram account is connected, and runs on every
+Instagram account or a chosen one. Only what Meta's API offers is there.
+
+| Starts when | |
+| --- | --- |
+| Comment | On any post or chosen ones, with any words or a keyword. Meta sends comments only to an app in Live mode with Advanced Access to the comments permission, and only for a public account |
+| Keyword, story reply, story mention | A message to the account |
+| Link or ad | Someone opens the chat from `ig.me/m/<name>?ref=<word>`, its QR code or an ad |
+| Default reply | A message nothing else took |
+
+- **Comments.** Meta allows one DM per comment, within 7 days, and nothing more until the person replies. A comment
+  starts one flow: chosen posts win over any post, then keywords over any words, then the older flow.
+- **Messages.** A link or ad's flow comes first, then a flow waiting for this person's answer, a story reply, a
+  keyword, and the default reply. Everything after a comment's first DM needs the 24-hour window.
+- **Your team.** A reply from the inbox or the Instagram app stops the chat's flows and keeps message flows out for 30
+  minutes; the *Hand to your team* step does so for up to 7 days. The inbox shows it, with a button to let them back
+  in. Comments still start flows.
+- **Open WhatsApp.** A button that opens your WhatsApp with a message ready; a WhatsApp flow with that keyword goes
+  on. It can carry a code (single use, 7 days) that joins the person's Instagram and WhatsApp into one contact. A
+  forwarded link can't join someone who already has another number or Instagram account.
+- **Questions and menu.** *Settings → Instagram* sets the questions a new chat offers (4) and its menu (5). A tap
+  arrives as a message, so a keyword flow answers it.

@@ -11,6 +11,7 @@ from temporalio.service import RPCError, RPCStatusCode
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from app.repositories.contacts import ContactRepository
+from app.services import contact_links
 from app.services.contacts import ContactService
 from app.utils.flow_messages import payload_tag, reply_of
 from app.models.flows import FlowWait
@@ -63,14 +64,18 @@ def _sent_at(message: dict) -> str | None:
 
 
 async def _answer_wait(session: AsyncSession, client, phone_number_id: str, message: dict) -> bool:
-    """Hands the message to the run waiting on this contact: the run whose WhatsApp Flow it submits,
-    else the newest. False if none is."""
-    reply = reply_of(message)
+    return await answer_wait(session, client, phone_number_id, str(message["from"]), reply_of(message)) is not None
+
+
+async def answer_wait(session: AsyncSession, client, sender_id: str, person: str, reply: dict, since: datetime | None = None) -> FlowWait | None:
+    """Hands the reply to the run waiting on this contact: the run whose WhatsApp Flow it submits or
+    whose button it taps, else the newest. Returns its wait, or None. Runs that waited before `since` are over."""
     repo = FlowRepository(session)
-    waits = await repo.open_waits(phone_number_id, str(message["from"]), utcnow())
+    waits = [w for w in await repo.open_waits(sender_id, person, utcnow()) if since is None or w.created_at > since]
     # A Flow's submission carries its run's workflow ID as the flow token, and a template's quick
-    # reply the tag of the run and step that sent it (messages.quick_reply_payload).
-    tag = str((reply["fields"] or {}).get("id") or "").partition(":")[0] if reply["type"] == "button" else None
+    # reply (or any Instagram button) the tag of the run and step that sent it (messages.quick_reply_payload).
+    payload = (reply["fields"] or {}).get("id") if reply["type"] == "button" else reply["reply_id"] if reply["type"] == "instagram" else None
+    tag = str(payload or "").partition(":")[0]
 
     def sent_it(wait: FlowWait) -> bool:
         return wait.workflow_id == reply["flow_token"] or (tag and tag == payload_tag(f"{wait.workflow_id}:{wait.node_id}"))
@@ -78,13 +83,13 @@ async def _answer_wait(session: AsyncSession, client, phone_number_id: str, mess
     for wait in sorted(waits, key=lambda w: not sent_it(w)):
         try:
             await client.get_workflow_handle(wait.workflow_id).signal(FlowRun.reply, reply)
-            return True
+            return wait
         except RPCError as error:
             if error.status != RPCStatusCode.NOT_FOUND:
                 raise
             # The run has ended without clearing its row (e.g. it was terminated).
             await repo.delete(wait)
-    return False
+    return None
 
 
 async def start_flows(session: AsyncSession, messages: list[tuple[str, dict]]) -> None:
@@ -99,6 +104,11 @@ async def start_flows(session: AsyncSession, messages: list[tuple[str, dict]]) -
             continue
         if client is None:
             client = await get_client()
+        body = (message.get("text") or {}).get("body") if message.get("type") == "text" else None
+        if isinstance(body, str) and "#" in body:
+            # A flow's Open WhatsApp button wrote it, with a code that says who they are on Instagram.
+            body = await contact_links.claim(session, await hooks.org_of_waba(session, waba), str(message["from"]).lstrip("+"), body)
+            message = {**message, "text": {**message["text"], "body": body}}
         if waba not in live:
             with await hooks.waba_scope(session, waba) if hooks.waba_scope is not None else nullcontext():
                 live[waba] = await FlowRepository(session).live()

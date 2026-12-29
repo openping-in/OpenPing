@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field, model_validator
 from app.models.ids import Id
 
 NodeKind = Literal["trigger", "action"]
-NodeGroup = str  # "triggers", "messages", "interactive", "templates", or a plugin's own
+NodeGroup = str  # "triggers", "messages", "interactive", "templates", "comments", "logic", or a plugin's own
 MatchMode = Literal["exact", "contains", "starts", "regex"]
 Source = Literal["text", "button_reply", "list_reply", "media_caption"]
 WindowFallback = Literal["template", "skip", "error"]
@@ -66,6 +66,13 @@ class NextStep(BaseModel):
         if self.pause is None or 60 <= self.pause.seconds() <= PAUSE_MAX:
             return []
         return ["a pause is between 1 minute and 30 days"]
+
+
+class PlainTriggerProperties(NextStep):
+    """A trigger with nothing to set."""
+
+    def problems(self) -> list[str]:
+        return self.pause_problems()
 
 
 class KeywordTriggerProperties(NextStep):
@@ -265,7 +272,9 @@ HEADER_TEXT_MAX = 60
 FOOTER_MAX = 60
 # How long a step waits for the contact's reply. 23 hours at most: a reply after that comes too
 # late for anything but a template, since the 24-hour window started with their last message.
-WAIT_TIMEOUTS = {"30m": 30 * 60, "1h": 60 * 60, "4h": 4 * 60 * 60, "23h": 23 * 60 * 60}
+WAIT_TIMEOUTS = {"30m": 30 * 60, "1h": 60 * 60, "4h": 4 * 60 * 60, "23h": 23 * 60 * 60,
+                 # Only for the DM that answers a comment: their reply opens the 24-hour window.
+                 "3d": 3 * 24 * 60 * 60, "7d": 7 * 24 * 60 * 60}
 WaitTimeout = Literal["30m", "1h", "4h", "23h"]
 SAVE_AS_MAX = 32
 HTTPS = re.compile(r"https://[^\s/]+\.[^\s/]+(/\S*)?")
@@ -827,6 +836,318 @@ class SendOtpProperties(SendTemplateMessageProperties):
         return out
 
 
+class ConditionRule(BaseModel):
+    # Usually one variable, e.g. {{trigger.text}} or {{vars.size}}.
+    left: str = Field(default="{{trigger.text}}", max_length=200)
+    op: Literal["is", "is_not", "contains", "not_contains", "empty", "not_empty", "greater", "less"] = "contains"
+    right: str = Field(default="", max_length=200)
+
+    def problems(self) -> list[str]:
+        if not self.left.strip():
+            return ["choose what to check"]
+        if self.op not in ("empty", "not_empty") and not self.right.strip():
+            return ["write what to compare with"]
+        return _unknown_variables(self.left) + _unknown_variables(self.right)
+
+
+class ConditionProperties(BaseModel):
+    """Splits the flow: "yes" when the rules hold, else "no"."""
+
+    match: Literal["all", "any"] = "all"
+    rules: list[ConditionRule] = Field(default_factory=lambda: [ConditionRule()], max_length=10)
+
+    def problems(self) -> list[str]:
+        return list(dict.fromkeys(p for r in self.rules for p in r.problems())) if self.rules else ["add a rule"]
+
+
+# ---- Instagram. Limits are the Instagram messaging API's. A file is sent as a link Meta downloads. ----
+
+IG_TEXT_BYTES = 1000
+IG_BUTTON_TEXT = 640
+IG_CARD_TEXT = 80
+IG_TITLE = 20
+
+
+def _ig_text(text: str, missing: str, *, over_buttons: bool = False) -> list[str]:
+    if not text.strip():
+        return [missing]
+    # A variable's value isn't known yet, so its name stands in for it.
+    # Text over buttons is counted in characters, and its field already stops at the limit.
+    too_long = [f"Instagram messages can be up to {IG_TEXT_BYTES} bytes"] if not over_buttons and len(text.strip().encode()) > IG_TEXT_BYTES else []
+    return too_long + _unknown_variables(text)
+
+
+class MatchProperties(NextStep):
+    """A trigger that takes everything, or only text with a keyword (matched as KeywordTriggerProperties)."""
+
+    match: Literal["any", "keywords"] = "any"
+    keywords: list[str] = []
+    # No patterns on Instagram: it matches in the webhook worker, which a slow one would hold up for everyone.
+    match_mode: Literal["exact", "contains", "starts"] = "contains"
+    whole_words: bool = True
+    ignore_case_accents: bool = True
+    ignore_spaces_emoji: bool = True
+
+    def problems(self) -> list[str]:
+        missing = self.match == "keywords" and not any(k.strip() for k in self.keywords)
+        return (["add at least one keyword"] if missing else []) + self.pause_problems()
+
+
+class InstagramPost(BaseModel):
+    id: str = Field(min_length=1, max_length=64)
+    # For the builder: Instagram's picture links expire, so none is kept.
+    caption: str = Field(default="", max_length=300)
+    url: str = Field(default="", max_length=500)
+
+
+class CommentTriggerProperties(MatchProperties):
+    where: Literal["all", "chosen"] = "all"
+    posts: list[InstagramPost] = Field(default=[], max_length=50)
+    # Comments under another comment, not on the post itself.
+    include_replies: bool = False
+
+    def problems(self) -> list[str]:
+        return (["choose at least one post"] if self.where == "chosen" and not self.posts else []) + super().problems()
+
+
+class RefTriggerProperties(NextStep):
+    """Someone opened the chat from an ig.me link with a ref, or from an ad."""
+
+    refs: list[str] = Field(default=[], max_length=50)
+    ads: bool = False
+
+    def problems(self) -> list[str]:
+        out = [] if self.ads or any(r.strip() for r in self.refs) else ["add a link's ref, or turn on ads"]
+        if any(not re.fullmatch(r"[A-Za-z0-9_=-]{1,2083}", r.strip()) for r in self.refs if r.strip()):
+            out.append("a ref has only letters, digits, -, _ and =")
+        return out + self.pause_problems()
+
+
+class DefaultReplyTriggerProperties(NextStep):
+    every: Literal["day", "message"] = "day"
+
+    def problems(self) -> list[str]:
+        return self.pause_problems()
+
+
+class InstagramMessageProperties(NextStep):
+    def problems(self) -> list[str]:
+        return self.content_problems() + self.pause_problems()
+
+    def content_problems(self) -> list[str]:
+        return []
+
+
+class InstagramWaitingProperties(InstagramMessageProperties):
+    """As WaitingProperties, without what only WhatsApp has (templates, quoting)."""
+
+    wait_for_reply: bool = True
+    reply_timeout: WaitTimeout = "30m"
+    save_as: str = Field(default="", max_length=SAVE_AS_MAX)
+
+    def reply_ports(self) -> list[str]:
+        return []
+
+    def ports(self) -> tuple[str, ...]:
+        answers = self.reply_ports()
+        return (*answers, "other", "timeout", "error") if self.wait_for_reply and answers else ("out", "error")
+
+    def problems(self) -> list[str]:
+        out = super().problems()
+        if self.wait_for_reply and self.save_as and not SAVE_AS.fullmatch(self.save_as):
+            out.append("an answer's name starts with a lower-case letter and has only lower-case letters, digits and _")
+        return out
+
+
+class InstagramTextProperties(InstagramMessageProperties):
+    text: str = Field(default="", max_length=IG_TEXT_BYTES)
+
+    def content_problems(self) -> list[str]:
+        return _ig_text(self.text, "write the message")
+
+
+class InstagramQuestionProperties(InstagramWaitingProperties):
+    text: str = Field(default="", max_length=IG_TEXT_BYTES)
+
+    @model_validator(mode="after")
+    def _always_waits(self):
+        self.wait_for_reply = True
+        return self
+
+    def ports(self) -> tuple[str, ...]:
+        return ("answered", "timeout", "error")
+
+    def content_problems(self) -> list[str]:
+        return _ig_text(self.text, "write the question")
+
+
+class PrivateReplyProperties(InstagramWaitingProperties):
+    """The one DM Instagram allows in answer to a comment. Anything more needs their reply first."""
+
+    text: str = Field(default="", max_length=IG_TEXT_BYTES)
+    reply_timeout: Literal["1h", "23h", "3d", "7d"] = "23h"
+
+    def ports(self) -> tuple[str, ...]:
+        return ("answered", "timeout", "error") if self.wait_for_reply else ("out", "error")
+
+    def content_problems(self) -> list[str]:
+        return _ig_text(self.text, "write the message")
+
+
+class CommentReplyProperties(InstagramMessageProperties):
+    """A public answer under the comment, one of `texts`, so a busy post doesn't repeat itself."""
+
+    texts: list[str] = Field(default_factory=lambda: [""], max_length=10)
+
+    def content_problems(self) -> list[str]:
+        if not any(t.strip() for t in self.texts):
+            return ["write the reply"]
+        return list(dict.fromkeys(p for t in self.texts if t.strip() for p in _ig_text(t, "")))
+
+
+class QuickReply(BaseModel):
+    key: str = Field(min_length=1, max_length=40)
+    title: str = Field(default="", max_length=IG_TITLE)
+
+
+class QuickRepliesProperties(InstagramWaitingProperties):
+    text: str = Field(default="", max_length=IG_TEXT_BYTES)
+    replies: list[QuickReply] = Field(
+        default_factory=lambda: [QuickReply(key="r1", title="Yes"), QuickReply(key="r2", title="No")], max_length=13)
+
+    def reply_ports(self) -> list[str]:
+        return [r.key for r in self.replies]
+
+    def content_problems(self) -> list[str]:
+        out = _ig_text(self.text, "write the message")
+        if not self.replies:
+            out.append("add at least one quick reply")
+        if any(not r.title.strip() for r in self.replies):
+            out.append("give every quick reply a title")
+        return out + _duplicates([r.title for r in self.replies], "quick reply") + _duplicates([r.key for r in self.replies], "quick reply key")
+
+
+class InstagramButton(BaseModel):
+    """Opens a link, or answers the step when tapped."""
+
+    key: str = Field(min_length=1, max_length=40)
+    type: Literal["reply", "link"] = "reply"
+    title: str = Field(default="", max_length=IG_TITLE)
+    url: str = Field(default="", max_length=2000)
+
+    def problems(self) -> list[str]:
+        out = [] if self.title.strip() else ["give every button a title"]
+        return out + (_https_problem(self.url, "button's link") + _unknown_variables(self.url) if self.type == "link" else [])
+
+
+class InstagramButtonsProperties(InstagramWaitingProperties):
+    text: str = Field(default="", max_length=IG_BUTTON_TEXT)
+    buttons: list[InstagramButton] = Field(default_factory=lambda: [InstagramButton(key="b1", title="Tell me more")], max_length=3)
+
+    def reply_ports(self) -> list[str]:
+        return [b.key for b in self.buttons if b.type == "reply"]
+
+    def content_problems(self) -> list[str]:
+        out = _ig_text(self.text, "write the message", over_buttons=True)
+        if not self.buttons:
+            out.append("add at least one button")
+        out += list(dict.fromkeys(p for b in self.buttons for p in b.problems()))
+        return out + _duplicates([b.title for b in self.buttons], "button title") + _duplicates([b.key for b in self.buttons], "button key")
+
+
+class InstagramCard(BaseModel):
+    title: str = Field(default="", max_length=IG_CARD_TEXT)
+    subtitle: str = Field(default="", max_length=IG_CARD_TEXT)
+    source: Literal["none", "file", "url"] = "none"
+    media_id: Id | None = None
+    image_url: str = Field(default="", max_length=2000)
+    # Where a tap on the card itself goes.
+    url: str = Field(default="", max_length=2000)
+    buttons: list[InstagramButton] = Field(default=[], max_length=3)
+
+    def problems(self) -> list[str]:
+        out = [] if self.title.strip() else ["add a title"]
+        out += _unknown_variables(self.title) + _unknown_variables(self.subtitle)
+        if self.source == "file" and not self.media_id:
+            out.append("choose the picture")
+        if self.source == "url":
+            out += _https_problem(self.image_url, "picture's link")
+        if self.url.strip():
+            out += _https_problem(self.url, "card's link") + _unknown_variables(self.url)
+        if self.source == "none" and not (self.subtitle.strip() or self.url.strip() or self.buttons):
+            out.append("add a picture, a subtitle, a link or a button")
+        return out + [p for b in self.buttons for p in b.problems()]
+
+
+class InstagramCardsProperties(InstagramWaitingProperties):
+    cards: list[InstagramCard] = Field(default_factory=lambda: [InstagramCard()], max_length=10)
+
+    def reply_ports(self) -> list[str]:
+        return [b.key for c in self.cards for b in c.buttons if b.type == "reply"]
+
+    def content_problems(self) -> list[str]:
+        if not self.cards:
+            return ["add a card"]
+        many = len(self.cards) > 1
+        out = [f"card {i}: {p}" if many else p for i, c in enumerate(self.cards, 1) for p in c.problems()]
+        return list(dict.fromkeys(out)) + _duplicates([b.key for c in self.cards for b in c.buttons], "button key")
+
+
+class InstagramFileProperties(InstagramMessageProperties):
+    source: Literal["file", "url"] = "file"
+    media_id: Id | None = None
+    url: str = Field(default="", max_length=2048)
+
+    def content_problems(self) -> list[str]:
+        if self.source == "file":
+            return [] if self.media_id else ["choose a file"]
+        return _https_problem(self.url, "file's link") + _unknown_variables(self.url)
+
+
+class SharePostProperties(InstagramMessageProperties):
+    post: InstagramPost | None = None
+
+    def content_problems(self) -> list[str]:
+        return [] if self.post else ["choose a post"]
+
+
+class OpenWhatsAppProperties(InstagramMessageProperties):
+    """A button that opens a WhatsApp chat with one of our numbers, a message already written. They still
+    tap Send; a WhatsApp flow with its keyword then takes over."""
+
+    text: str = Field(default="", max_length=IG_BUTTON_TEXT)
+    button: str = Field(default="Open WhatsApp", max_length=IG_TITLE)
+    phone: str = Field(default="", max_length=32)
+    message: str = Field(default="", max_length=300)
+    # Adds a code to that message, so their WhatsApp and Instagram become one contact.
+    link_contact: bool = True
+
+    def content_problems(self) -> list[str]:
+        out = _ig_text(self.text, "write the message", over_buttons=True)
+        if not self.button.strip():
+            out.append("name the button")
+        if not 7 <= len(re.sub(r"\D", "", self.phone)) <= 15:
+            out.append("add your WhatsApp number with its country code")
+        return out + (_unknown_variables(self.message) if self.message.strip() else ["write the message they will send"])
+
+
+class FollowCheckProperties(BaseModel):
+    def problems(self) -> list[str]:
+        return []
+
+
+HANDOFF_PAUSES = {"1h": 60 * 60, "4h": 4 * 60 * 60, "1d": 24 * 60 * 60, "7d": 7 * 24 * 60 * 60}
+
+
+class HandoffProperties(BaseModel):
+    """Ends the flow and keeps flows out of the chat for a while, so the team can answer in the inbox."""
+
+    pause: Literal["1h", "4h", "1d", "7d"] = "1d"
+
+    def problems(self) -> list[str]:
+        return []
+
+
 @dataclass(frozen=True)
 class CatalogNode:
     kind: NodeKind
@@ -840,6 +1161,8 @@ class CatalogNode:
     tag: str = ""
     # A trigger that also takes messages without text, like a voice note.
     any_message: bool = False
+    # Where a flow can use it.
+    channels: tuple[str, ...] = ("whatsapp",)
     # A plugin's own step: async (properties, FlowWorkflowInput) -> the output port to follow, or
     # None to stop. Runs inside the workflow, so its work belongs in activities (hooks.flow_activities).
     run: Callable[[dict, Any], Awaitable[str | None]] | None = None
@@ -857,9 +1180,19 @@ _INTERACTIVE = {**_SESSION, "group": "interactive"}
 _TEMPLATE = {"group": "templates", "outputs": ("out", "error")}
 # Catalog steps need a Meta catalog connected to the WhatsApp account.
 _CATALOG = {**_INTERACTIVE, "tag": "Catalog"}
+_BOTH = ("whatsapp", "instagram")
+_IG = {"channels": ("instagram",)}
+# "session": only once the person has written, and within 24 hours of it.
+_IG_MESSAGE = {**_IG, "outputs": ("out", "error"), "window": "session"}
+_IG_COMMENT = {**_IG, "group": "comments", "outputs": ("out", "error")}
 
 NODE_CATALOG: dict[str, CatalogNode] = {
-    "keyword_trigger": CatalogNode("trigger", "Keyword", KeywordTriggerProperties, group="triggers"),
+    "keyword_trigger": CatalogNode("trigger", "Keyword", KeywordTriggerProperties, group="triggers", channels=_BOTH),
+    "ig_comment_trigger": CatalogNode("trigger", "Comment", CommentTriggerProperties, group="triggers", **_IG),
+    "ig_story_reply_trigger": CatalogNode("trigger", "Story reply", MatchProperties, group="triggers", **_IG),
+    "ig_story_mention_trigger": CatalogNode("trigger", "Story mention", PlainTriggerProperties, group="triggers", **_IG),
+    "ig_ref_trigger": CatalogNode("trigger", "Link or ad", RefTriggerProperties, group="triggers", **_IG),
+    "ig_default_trigger": CatalogNode("trigger", "Default reply", DefaultReplyTriggerProperties, group="triggers", **_IG),
     "send_text": CatalogNode("action", "Text", SendTextProperties, **_SESSION),
     "send_image": CatalogNode("action", "Image", SendImageProperties, **_SESSION),
     "send_video": CatalogNode("action", "Video", SendVideoProperties, **_SESSION),
@@ -889,9 +1222,27 @@ NODE_CATALOG: dict[str, CatalogNode] = {
     "send_template_products": CatalogNode("action", "Catalog & products", SendTemplateMessageProperties, **_TEMPLATE, tag="Marketing"),
     "send_template_call_permission": CatalogNode("action", "Call permission request", SendCallPermissionProperties, **_TEMPLATE),
     "send_template_otp": CatalogNode("action", "One-time password", SendOtpProperties, **_TEMPLATE, tag="Auth"),
+    "ig_private_reply": CatalogNode("action", "DM the commenter", PrivateReplyProperties, **_IG_COMMENT),
+    "ig_comment_reply": CatalogNode("action", "Public reply", CommentReplyProperties, **_IG_COMMENT),
+    "ig_text": CatalogNode("action", "Text", InstagramTextProperties, **_IG_MESSAGE),
+    "ig_image": CatalogNode("action", "Image", InstagramFileProperties, **_IG_MESSAGE),
+    "ig_video": CatalogNode("action", "Video", InstagramFileProperties, **_IG_MESSAGE),
+    "ig_audio": CatalogNode("action", "Audio", InstagramFileProperties, **_IG_MESSAGE),
+    "ig_document": CatalogNode("action", "PDF", InstagramFileProperties, **_IG_MESSAGE),
+    "ig_post": CatalogNode("action", "Your post", SharePostProperties, **_IG_MESSAGE),
+    "ig_question": CatalogNode("action", "Question", InstagramQuestionProperties, group="interactive", **_IG_MESSAGE),
+    "ig_quick_replies": CatalogNode("action", "Quick replies", QuickRepliesProperties, group="interactive", **_IG_MESSAGE),
+    "ig_buttons": CatalogNode("action", "Buttons", InstagramButtonsProperties, group="interactive", **_IG_MESSAGE),
+    "ig_cards": CatalogNode("action", "Cards", InstagramCardsProperties, group="interactive", **_IG_MESSAGE),
+    "ig_whatsapp": CatalogNode("action", "Open WhatsApp", OpenWhatsAppProperties, group="interactive", **_IG_MESSAGE),
+    "condition": CatalogNode("action", "If / else", ConditionProperties, group="logic", outputs=("yes", "no"), channels=_BOTH),
+    "ig_follow_check": CatalogNode("action", "Follows you?", FollowCheckProperties, group="logic", outputs=("yes", "no", "error"),
+                                   window="session", **_IG),
+    "ig_handoff": CatalogNode("action", "Hand to your team", HandoffProperties, group="logic", outputs=(), **_IG),
 }
 
 MEDIA_NODES: dict[str, MediaKind] = {
     "send_image": "image", "send_video": "video", "send_audio": "audio",
     "send_document": "document", "send_sticker": "sticker",
+    "ig_image": "image", "ig_video": "video", "ig_audio": "audio", "ig_document": "document",
 }

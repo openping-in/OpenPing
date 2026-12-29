@@ -29,7 +29,7 @@ class ContactInfo:
 
     def value(self, variable: str) -> str:
         # A contact WhatsApp gave no name is stored under its number; that isn't a name.
-        name = "" if re.sub(r"\D", "", self.name) == self.phone else self.name.strip()
+        name = "" if self.phone and re.sub(r"\D", "", self.name) == self.phone else self.name.strip()
         return {
             "contact.name": name,
             "contact.first_name": name.split()[0] if name else "",
@@ -43,6 +43,23 @@ def render(text: str, contact: ContactInfo, *, url: bool = False) -> str:
         value = contact.value(m.group(1)) or (m.group(2) or "").strip()
         return quote(value, safe="") if url else value
     return VARIABLE.sub(fill, text).strip()
+
+
+def condition_met(props: dict, contact: ContactInfo) -> bool:
+    """Whether an If / else step's rules hold. Text compares without case or outer spaces."""
+    return (all if props["match"] == "all" else any)(_holds(rule, contact) for rule in props["rules"])
+
+
+def _holds(rule: dict, contact: ContactInfo) -> bool:
+    left, right, op = render(rule["left"], contact).casefold(), render(rule["right"], contact).casefold(), rule["op"]
+    if op in ("greater", "less"):
+        try:
+            a, b = (float(v.replace(",", "")) for v in (left, right))
+        except ValueError:
+            return False
+        return a > b if op == "greater" else a < b
+    return {"is": left == right, "is_not": left != right, "contains": right in left, "not_contains": right not in left,
+            "empty": not left, "not_empty": bool(left)}[op]
 
 
 def _first_last(name: str) -> dict:

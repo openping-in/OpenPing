@@ -4,6 +4,8 @@ import { API } from "@/lib/api"
 import { formatError } from "@/lib/api-error"
 import type { TemplateComponents } from "@/lib/template-preview"
 
+import { OWN_ICONS, isOwnStep, ownPortLabel, waitingPorts, type Channel } from "./-instagram-steps"
+
 export type FlowNode = { id: string; type: string; position: { x: number; y: number }; properties: Record<string, unknown> }
 export type FlowEdge = { id: string; source: string; source_port: string; target: string }
 export type Graph = { nodes: FlowNode[]; edges: FlowEdge[] }
@@ -12,6 +14,9 @@ export type Flow = {
   id: string
   name: string
   status: "draft" | "live"
+  channel: Channel
+  /** The Instagram account it runs on; null for all of them. */
+  account_id: string | null
   graph: Graph
   problems: Problem[]
   updated_at: string
@@ -19,7 +24,9 @@ export type Flow = {
 export type CatalogEntry = {
   kind: "trigger" | "action"
   label: string
-  group: "triggers" | "messages" | "interactive" | "templates"
+  group: "triggers" | "messages" | "interactive" | "templates" | "comments" | "logic"
+  /** Where a flow can use it. */
+  channels: Channel[]
   /** "session" steps only deliver within 24 hours of the contact's last message. */
   window: "any" | "session"
   /** Shown next to the step in the library, e.g. "24h" or a requirement like "Catalog". */
@@ -179,6 +186,7 @@ export function portsOf(n: FlowNode, catalog: Catalog): string[] {
   if (!entry) return ["out"]
   if (entry.group === "templates") return templatePorts(n.type, n.properties as TemplateProps)
   if (!entry.waits) return entry.outputs
+  if (isOwnStep(n.type)) return waitingPorts(n)
   const p = n.properties as WaitingProps
   // A question always waits, and any reply answers it.
   if (n.type === "send_question") return ["answered", "timeout", "error"]
@@ -208,6 +216,8 @@ function templatePorts(type: string, p: TemplateProps): string[] {
 
 /** What a port is called on the canvas. */
 export function portLabel(n: FlowNode, port: string): string {
+  const own = isOwnStep(n.type) ? ownPortLabel(n, port) : null
+  if (own) return own
   const fixed: Record<string, string> = {
     out: "Sent", error: "Not sent", other: "Other reply", timeout: "No reply", shared: "Shared", submitted: "Submitted", answered: "Answered",
     allowed: "Allowed", declined: "Declined",
@@ -239,6 +249,10 @@ export const MEDIA_NODES: Record<string, MediaKind> = {
   send_audio: "audio",
   send_document: "document",
   send_sticker: "sticker",
+  ig_image: "image",
+  ig_video: "video",
+  ig_audio: "audio",
+  ig_document: "document",
 }
 
 /** What WhatsApp accepts per kind (Cloud API supported media types). The API checks files on upload. */
@@ -315,6 +329,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const ICONS: Record<string, string> = {
+  ...OWN_ICONS,
   keyword_trigger: "M13 3 5 13.5h6l-1 7.5 8-10.5h-6z",
   send_question: "M12 3.5a8.5 8.5 0 1 1-4.3 15.8L3.5 20.5l1.2-4.2A8.5 8.5 0 0 1 12 3.5zM9.8 9.6a2.3 2.3 0 1 1 3.2 2.1c-.6.3-1 .8-1 1.4v.4M12 16.3h.01",
   send_buttons:
@@ -353,7 +368,8 @@ export const ICONS: Record<string, string> = {
 /** Icon tile colours: trigger gradient, session messages peach, templates dark rust. */
 export function tileStyle(entry: CatalogEntry | undefined): { background: string; ink: string; radius: number } {
   if (entry?.kind === "trigger") return { background: "linear-gradient(150deg, #C8470B, #7C2D12)", ink: "#FFFFFF", radius: 15 }
-  if (entry?.window === "session") return { background: "var(--op-peach)", ink: "var(--op-rust)", radius: 15 }
+  if (entry?.group === "logic") return { background: "var(--op-chip)", ink: "var(--op-ink-2)", radius: 15 }
+  if (entry?.window === "session" || entry?.group === "comments") return { background: "var(--op-peach)", ink: "var(--op-rust)", radius: 15 }
   return { background: "#7C2D12", ink: "#FFFFFF", radius: 9 }
 }
 
@@ -378,6 +394,11 @@ export function newId(prefix: string) {
 /** The builder's address for a flow that doesn't exist until its first save. Real ids are UUIDs. */
 export const NEW_FLOW = "new"
 
+/** The steps a flow on this channel can use. */
+export function catalogFor(catalog: Catalog, channel: Channel): Catalog {
+  return Object.fromEntries(Object.entries(catalog).filter(([, entry]) => entry.channels.includes(channel)))
+}
+
 export function starterGraph(catalog: Catalog): Graph {
   return { nodes: [{ id: "trigger", type: "keyword_trigger", position: { x: 0, y: 0 }, properties: { ...catalog.keyword_trigger.defaults } }], edges: [] }
 }
@@ -394,10 +415,10 @@ export function contactProblem(c: ContactCard): string | null {
 
 /** What still blocks going live, from POST /flows/check: the API's own rules, so the builder and
  *  the go-live check never disagree. Keyed by node id; graph-wide problems under "". */
-export async function checkGraph(graph: Graph): Promise<Map<string, string>> {
+export async function checkGraph(graph: Graph, channel: Channel): Promise<Map<string, string>> {
   const out = new Map<string, string>()
   try {
-    const found = await api<{ node_id: string | null; message: string; text?: string }[]>("/flows/check", {
+    const found = await api<{ node_id: string | null; message: string; text?: string }[]>(`/flows/check?channel=${channel}`, {
       method: "POST",
       body: JSON.stringify(graph),
     })

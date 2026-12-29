@@ -27,6 +27,8 @@ type Conversation = {
   text_limit: number; text_limit_unit: "characters" | "bytes";
   // Message types this channel takes; whether a file can carry text; how many quick replies fit under a text.
   sends: string[]; captions: boolean; images_per_message: number; quick_replies: number;
+  // Set while the team has this chat, so no flow answers in it.
+  flows_paused_until?: string | null;
 };
 type Message = {
   id: string; seq: number; direction: "IN" | "OUT"; created_at: string; provider_at: string | null;
@@ -460,6 +462,15 @@ function Inbox() {
     finally { setUploading(false); }
   }
 
+  async function resumeFlows() {
+    if (!selected) return;
+    const cid = selected;
+    try {
+      const c = await api<Conversation>(`/inbox/conversations/${cid}/resume-flows`, { method: "POST" });
+      if (selectedRef.current === cid) setThread((t) => t ? { ...t, conversation: { ...t.conversation, flows_paused_until: c.flows_paused_until } } : t);
+    } catch (e) { if (selectedRef.current === cid) setSendError((e as Error).message); }
+  }
+
   async function sendHeart() {
     if (!selected || sending) return;
     const cid = selected;
@@ -576,6 +587,10 @@ function Inbox() {
           {thread.conversation.account.status !== "active" && <p className="m-0 text-sm text-[var(--op-muted)]">{accountLabel(thread.conversation.account)} is {thread.conversation.account.status === "reconnect" ? "waiting to be reconnected in Settings" : "disconnected"}, so this chat can only be read.</p>}
           {over && <p role="alert" className="m-0 text-sm text-destructive">This is too long for {CHANNEL_NAME[thread.conversation.channel] ?? "this channel"}. Send it in parts.</p>}
           {thread.conversation.channel === "whatsapp" && !thread.conversation.phone && <p className="m-0 text-sm text-[var(--op-muted)]">This sender has no verified phone number. Replying is unavailable.</p>}
+          {thread.conversation.flows_paused_until && <p className="m-0 flex flex-wrap items-center gap-x-2 text-xs text-[var(--op-muted)]">
+            Flows stay out of this chat until {new Date(thread.conversation.flows_paused_until).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })}, so your team can answer.
+            <button type="button" onClick={() => { void resumeFlows(); }} className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-[var(--op-rust)] underline">Let flows answer again</button>
+          </p>}
           {sendError && <p role="alert" className="m-0 text-sm text-destructive">{sendError}</p>}
           {quote && <div className="flex items-center justify-between rounded-xl bg-[var(--op-chip)] px-3 py-2 text-xs"><span className="truncate">Replying to: {quote.content.text}</span><button type="button" className="cursor-pointer border-0 bg-transparent" onClick={() => setQuote(null)} aria-label="Remove quote"><X size={14} /></button></div>}
           {assets.length > 0 && <ul aria-label="Attachments" className="m-0 flex list-none flex-wrap gap-1.5 p-0">{assets.map((a) => <li key={a.id} className="flex min-w-0 items-center gap-2 rounded-xl bg-[var(--op-chip)] px-3 py-2 text-xs">
@@ -598,7 +613,7 @@ function Inbox() {
             {thread.conversation.media_enabled && <label className={`flex size-10 flex-none items-center justify-center rounded-full ${attachOff ? "cursor-default opacity-40" : "cursor-pointer hover:bg-[var(--wa-code)]"} ${uploading ? "animate-pulse" : ""}`} title={uploading ? "Uploading…" : templateId || rich ? "Attachments can't be sent with this kind of message" : !thread.conversation.can_reply ? "Attachments need an open reply window" : "Attach file"}><input type="file" className="sr-only" multiple={thread.conversation.images_per_message > 1} accept={thread.conversation.channel === "instagram" ? INSTAGRAM_FILES : undefined} disabled={attachOff || uploading || sending} onChange={(e) => { void attach([...e.target.files ?? []]); e.target.value = ""; }} /><span className="sr-only">Attach file</span><Paperclip size={21} className="text-[var(--wa-muted)]" /></label>}
             <RichMenu can={thread.conversation} active={!!rich} disabled={!thread.conversation.can_reply || !thread.conversation.replies_enabled || sending || uploading || assets.length > 0} onPick={setRich} onHeart={() => { void sendHeart(); }} />
             {thread.conversation.templates_enabled && <button type="button" aria-label="Use a template" aria-pressed={pickTemplate || !!templateId} onClick={() => { if (pickTemplate || templateId) { setTemplateId(""); setValues(NO_VALUES); setPickTemplate(false); } else setPickTemplate(true); }} className={`flex size-10 flex-none cursor-pointer items-center justify-center rounded-full border-0 ${pickTemplate || templateId ? "bg-[var(--wa-code)]" : "bg-transparent hover:bg-[var(--wa-code)]"}`}><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke={pickTemplate || templateId ? "var(--wa-send)" : "var(--wa-muted)"} strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M7.5 3.5h9a3 3 0 0 1 3 3v11a3 3 0 0 1-3 3h-9a3 3 0 0 1-3-3v-11a3 3 0 0 1 3-3zM8.5 8.5h7M8.5 12h7M8.5 15.5h4" /></svg></button>}
-            {templateId ? <span className="flex min-h-10 flex-1 items-center rounded-[20px] bg-[var(--wa-input)] px-4 text-[14.5px] text-[var(--wa-muted)]">{templateReady ? "Template ready to send" : "Fill in the template values above"}</span> : !thread.conversation.can_reply ? <span className="flex min-h-10 flex-1 items-center rounded-[20px] bg-[var(--wa-input)] px-4 text-[14.5px] text-[var(--wa-muted)]">{thread.conversation.templates_enabled ? "Choose a template above to message them" : "Their last message was over 24 hours ago. You can reply once they write again."}</span> : <textarea aria-label="Reply text" placeholder="Type a message" rows={1} maxLength={thread.conversation.text_limit} value={draft} disabled={sending} onChange={(e) => { setDraft(e.target.value); if (selected) drafts.current.set(selected, e.target.value); }} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && canSend) { e.preventDefault(); void submit(); } }} className="max-h-32 min-h-10 min-w-0 flex-1 resize-none border-0 rounded-[20px] bg-[var(--wa-input)] px-4 text-[14.5px] text-[var(--wa-ink)] py-[9px] leading-[22px] outline-none placeholder:text-[var(--wa-muted)] [field-sizing:content]" />}
+            {templateId ? <span className="flex min-h-10 flex-1 items-center rounded-[20px] bg-[var(--wa-input)] px-4 text-[14.5px] text-[var(--wa-muted)]">{templateReady ? "Template ready to send" : "Fill in the template values above"}</span> : !thread.conversation.can_reply ? <span className="flex min-h-10 flex-1 items-center rounded-[20px] bg-[var(--wa-input)] px-4 text-[14.5px] text-[var(--wa-muted)]">{thread.conversation.templates_enabled ? "Choose a template above to message them" : thread.conversation.last_inbound_at ? "Their last message was over 24 hours ago. You can reply once they write again." : "They haven’t written to you yet. You can reply once they do."}</span> : <textarea aria-label="Reply text" placeholder="Type a message" rows={1} maxLength={thread.conversation.text_limit} value={draft} disabled={sending} onChange={(e) => { setDraft(e.target.value); if (selected) drafts.current.set(selected, e.target.value); }} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && canSend) { e.preventDefault(); void submit(); } }} className="max-h-32 min-h-10 min-w-0 flex-1 resize-none border-0 rounded-[20px] bg-[var(--wa-input)] px-4 text-[14.5px] text-[var(--wa-ink)] py-[9px] leading-[22px] outline-none placeholder:text-[var(--wa-muted)] [field-sizing:content]" />}
             <button type="button" aria-label={sending ? "Sending" : "Send"} disabled={!canSend} onClick={() => { void submit(); }} className="ml-1 flex size-10 flex-none cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--wa-send)] disabled:cursor-default disabled:opacity-40">{sending ? <LoaderCircle size={18} className="animate-spin text-white" /> : <Send size={18} className="text-white" />}</button>
           </div>
         </div>}

@@ -13,6 +13,7 @@ from app.core.db import engine
 from app.migrations import chat_content
 from app.temporal.activities.broadcast import ACTIVITIES as BROADCAST_ACTIVITIES
 from app.temporal.activities.flow_waits import clear_wait, last_inbound, register_wait
+from app.temporal.activities.instagram_steps import ACTIVITIES as INSTAGRAM_ACTIVITIES
 from app.temporal.activities.one_time_code import one_time_code
 from app.temporal.activities.send_session_message import send_session_message
 from app.temporal.activities.send_template_message import send_template_message
@@ -72,6 +73,7 @@ async def main() -> None:
         task_queue=FLOW_TASK_QUEUE,
         workflows=[FlowWorkflow, BroadcastWorkflow, *hooks.flow_workflows],
         activities=[send_template_message, send_session_message, keyword_trigger, register_wait, clear_wait, last_inbound, one_time_code,
+                    *INSTAGRAM_ACTIVITIES,
                     *BROADCAST_ACTIVITIES, *hooks.flow_activities],
     )
     if hooks.worker_started is not None:

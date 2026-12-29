@@ -1,5 +1,5 @@
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 
 from temporalio import workflow
@@ -7,7 +7,17 @@ from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError
 
 with workflow.unsafe.imports_passed_through():
-    from app.utils.flow_messages import classify_reply, saved_answer
+    from app.models.channels import INSTAGRAM
+    from app.utils.flow_messages import ContactInfo, classify_reply, condition_met, saved_answer
+    from app.utils.instagram_messages import classify
+    from app.temporal.activities.instagram_steps import (
+        InstagramStepInput,
+        follows_us,
+        hand_to_team,
+        may_go_on,
+        reply_to_comment,
+        send_instagram_step,
+    )
     from app.utils.node_catalog import NODE_CATALOG, WAIT_TIMEOUTS, Pause
     from app.temporal.activities.flow_waits import LastInboundInput, RegisterWaitInput, clear_wait, last_inbound, register_wait
     from app.temporal.activities.one_time_code import one_time_code
@@ -37,6 +47,8 @@ ACTIVITY_OPTIONS = {
 # A session send may upload a file and send twice, each request allowed 60s: a shorter limit would
 # retry an upload that is still going, and could repeat a message already sent.
 SESSION_SEND_OPTIONS = {**ACTIVITY_OPTIONS, "start_to_close_timeout": timedelta(minutes=5)}
+# Nothing records whether a public reply arrived, so a second try could post it twice.
+COMMENT_OPTIONS = {"start_to_close_timeout": timedelta(minutes=1), "retry_policy": RetryPolicy(maximum_attempts=1)}
 
 
 @dataclass
@@ -51,6 +63,12 @@ class FlowWorkflowInput:
     message_id: str | None = None
     received_at: str | None = None
     contact_name: str = ""
+    # On Instagram, phone_number_id is our account (channel_accounts.id) and contact_phone the person's
+    # ID there. The trigger was matched before the run started (services.instagram_flows).
+    channel: str = "whatsapp"
+    comment_id: str | None = None
+    # What the run knows by a step a plugin runs (CatalogNode.run), by full variable name.
+    variables: dict[str, str] = field(default_factory=dict)
 
 
 @workflow.defn
@@ -103,7 +121,14 @@ class FlowWorkflow:
 
     async def _run_node(self, node: dict, data: FlowWorkflowInput) -> str | None:
         """Runs one node's activity and returns the output port to follow, or None to stop."""
-        props = node["properties"]
+        props, spec = node["properties"], NODE_CATALOG[node["type"]]
+        if spec.kind == "trigger" and data.channel == INSTAGRAM:
+            return "out"
+        if node["type"] == "condition":
+            phone = "" if data.channel == INSTAGRAM else data.contact_phone
+            return "yes" if condition_met(props, ContactInfo(phone, data.contact_name, self._variables(data))) else "no"
+        if spec.channels == (INSTAGRAM,):
+            return await self._instagram_step(node, data)
         if node["type"] == "keyword_trigger":
             matched = await workflow.execute_activity(
                 keyword_trigger,
@@ -117,17 +142,60 @@ class FlowWorkflow:
             )
             return "out" if matched else None
         if (run := NODE_CATALOG[node["type"]].run) is not None:
-            return await run(props, data)
+            if data.channel == INSTAGRAM:
+                try:
+                    await workflow.execute_activity(may_go_on, InstagramStepInput(
+                        data.phone_number_id, data.contact_phone, started_at=workflow.info().start_time.isoformat()), **ACTIVITY_OPTIONS)
+                except ActivityError as error:
+                    workflow.logger.info("Run ended before step %s: %s", node["id"], error.cause or error)
+                    return None
+            return await run(props, replace(data, variables=self._variables(data)))
         if NODE_CATALOG[node["type"]].group == "templates":
             return await self._send_template(node, data)
         if NODE_CATALOG[node["type"]].window == "session":
             return await self._send_session_message(node, data)
         raise ValueError(f"no runner for node type {node['type']!r}")
 
+    def _variables(self, data: FlowWorkflowInput) -> dict[str, str]:
+        return {"trigger.text": data.message, **{f"vars.{k}": v for k, v in self._saved.items()}}
+
+    async def _instagram_step(self, node: dict, data: FlowWorkflowInput) -> str | None:
+        """As the WhatsApp steps, but whether the 24-hour window is open is the activity's to check, and
+        the run ends (None) once someone on the team has taken the chat over."""
+        props, kind = node["properties"], node["type"]
+        step = InstagramStepInput(data.phone_number_id, data.contact_phone, kind, props, data.contact_name, self._variables(data),
+                                  data.comment_id, self._token(node), workflow.info().start_time.isoformat())
+        waits = "timeout" in NODE_CATALOG[kind].ports(props)
+        try:
+            if kind == "ig_handoff":
+                await workflow.execute_activity(hand_to_team, step, **ACTIVITY_OPTIONS)
+                return None
+            if kind == "ig_follow_check":
+                return "yes" if await workflow.execute_activity(follows_us, step, **ACTIVITY_OPTIONS) else "no"
+            if kind == "ig_comment_reply":
+                await workflow.execute_activity(reply_to_comment, step, **COMMENT_OPTIONS)
+                return "out"
+            if waits:
+                await self._start_waiting(node, data)
+            try:
+                await workflow.execute_activity(send_instagram_step, step, **SESSION_SEND_OPTIONS)
+            except ActivityError:
+                if waits:
+                    await self._stop_waiting()
+                raise
+        except ActivityError as error:
+            if getattr(error.cause, "type", None) == "Stopped":
+                return None
+            workflow.logger.warning("Step %s failed: %s", node["id"], error.cause or error)
+            return "error"
+        return await self._await_reply(node, data) if waits else "out"
+
     async def _pause(self, seconds: int, data: FlowWorkflowInput) -> None:
         """A step's "After a pause". Messages the contact sends meanwhile go to the inbox, not this
         run, but they keep the 24-hour window open: read when they last wrote before going on."""
         await workflow.sleep(timedelta(seconds=seconds))
+        if data.channel == INSTAGRAM:
+            return
         try:
             latest = await workflow.execute_activity(
                 last_inbound, LastInboundInput(data.phone_number_id, data.contact_phone), **ACTIVITY_OPTIONS)
@@ -164,7 +232,6 @@ class FlowWorkflow:
     async def _await_reply(self, node: dict, data: FlowWorkflowInput) -> str:
         """Waits for the contact to answer a step; returns the port for their reply, or "timeout"."""
         props = node["properties"]
-        workflow_id = workflow.info().workflow_id
         try:
             await workflow.wait_condition(lambda: self._reply is not None,
                                           timeout=timedelta(seconds=WAIT_TIMEOUTS[props["reply_timeout"]]))
@@ -183,13 +250,15 @@ class FlowWorkflow:
             self._last_inbound = datetime.fromtimestamp(int(reply.get("timestamp")), timezone.utc)
         except (TypeError, ValueError, OverflowError, OSError):
             self._last_inbound = workflow.now()
+        if data.channel == INSTAGRAM:
+            return classify(node["type"], props, reply, self._token(node))
         return classify_reply(node["type"], props, reply, flow_token=self._token(node))
 
     def _token(self, node: dict) -> str:
         """Identifies a step's message in the contact's reply: the run for a WhatsApp Flow, the run
-        and step for a template's quick replies (messages.quick_reply_payload)."""
-        workflow_id = workflow.info().workflow_id
-        return f"{workflow_id}:{node['id']}" if NODE_CATALOG[node["type"]].group == "templates" else workflow_id
+        and step for a template's quick replies (messages.quick_reply_payload) and Instagram's buttons."""
+        workflow_id, spec = workflow.info().workflow_id, NODE_CATALOG[node["type"]]
+        return f"{workflow_id}:{node['id']}" if spec.group == "templates" or spec.channels == (INSTAGRAM,) else workflow_id
 
     async def _send(self, node_type: str, props: dict, data: FlowWorkflowInput, token: str | None = None) -> None:
         if NODE_CATALOG[node_type].group == "templates" and not workflow.patched(TEMPLATE_STEPS):
@@ -214,7 +283,7 @@ class FlowWorkflow:
                 contact_name=data.contact_name,
                 reply_to=data.message_id if props.get("reply_to_trigger") else None,
                 flow_token=token or workflow.info().workflow_id,
-                variables={"trigger.text": data.message, **{f"vars.{k}": v for k, v in self._saved.items()}},
+                variables=self._variables(data),
             ),
             **SESSION_SEND_OPTIONS,
         )

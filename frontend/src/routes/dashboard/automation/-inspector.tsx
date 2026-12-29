@@ -1,6 +1,8 @@
 // Right-hand panel: settings for the selected step, or the flow's to-do list when nothing is selected.
 import { useState } from "react"
 
+import { OwnStepPanel } from "./-instagram"
+import { isOwnStep, type Account, type Channel } from "./-instagram-steps"
 import { NextStep } from "./-interactive-panel"
 import { MessagePanel } from "./-message-panel"
 import { TemplatePanel } from "./-template-panel"
@@ -17,6 +19,9 @@ import {
 } from "./-flow"
 
 type Props = {
+  channel: Channel
+  accounts: Account[]
+  accountId: string | null
   node: FlowNode | null
   catalog: Catalog
   templates: Template[]
@@ -30,13 +35,13 @@ type Props = {
 export const label = "text-xs font-semibold text-[var(--op-ink-2)]"
 const well = "rounded-2xl bg-[var(--op-field)] shadow-[inset_0_1px_2px_rgba(20,20,20,0.06)]"
 
-export function Inspector({ node, catalog, templates, problems, media, onMedia, onChange, onDelete }: Props) {
+export function Inspector({ channel, accounts, accountId, node, catalog, templates, problems, media, onMedia, onChange, onDelete }: Props) {
   return (
     <aside aria-label="Inspector" className="flex w-[340px] flex-none flex-col overflow-hidden rounded-[22px] border border-[var(--op-line)] bg-[var(--op-card)]">
       <div className="flex flex-1 flex-col gap-[18px] overflow-y-auto px-4 pt-4 pb-5">
         {!node && <Overview problems={problems} />}
         {node?.type === "keyword_trigger" && (
-          <KeywordPanel props={node.properties as KeywordProps} onChange={onChange} />
+          <KeywordPanel props={node.properties as KeywordProps} onChange={onChange} channel={channel} />
         )}
         {node && catalog[node.type]?.group === "templates" && (
           <TemplatePanel
@@ -51,7 +56,21 @@ export function Inspector({ node, catalog, templates, problems, media, onMedia, 
             onDelete={onDelete}
           />
         )}
-        {node && catalog[node.type]?.window === "session" && (
+        {node && catalog[node.type] && isOwnStep(node.type) && (
+          <OwnStepPanel
+            key={node.id}
+            node={node}
+            entry={catalog[node.type]}
+            accounts={accounts}
+            accountId={accountId}
+            media={media}
+            onMedia={onMedia}
+            problem={problems.get(node.id)}
+            onChange={onChange}
+            onDelete={onDelete}
+          />
+        )}
+        {node && catalog[node.type]?.window === "session" && !isOwnStep(node.type) && (
           <MessagePanel
             key={node.id}
             node={node}
@@ -152,7 +171,10 @@ const SOURCES: [Source, string][] = [
   ["media_caption", "Media captions"],
 ]
 
-function KeywordPanel({ props, onChange }: { props: KeywordProps; onChange: (p: KeywordProps) => void }) {
+function KeywordPanel({ props, onChange, channel }: { props: KeywordProps; onChange: (p: KeywordProps) => void; channel: Channel }) {
+  // Instagram has no list messages, and a caption arrives as text.
+  const sources = channel === "instagram" ? SOURCES.filter(([id]) => id === "text" || id === "button_reply") : SOURCES
+  const modes = channel === "instagram" ? MODES.filter(([id]) => id !== "regex") : MODES
   const [draft, setDraft] = useState("")
   const set = (patch: Partial<KeywordProps>) => onChange({ ...props, ...patch })
 
@@ -206,8 +228,8 @@ function KeywordPanel({ props, onChange }: { props: KeywordProps; onChange: (p: 
 
       <div className="flex flex-col gap-2">
         <span className={label}>Match when the message</span>
-        <div role="radiogroup" aria-label="Match mode" className="grid grid-cols-4 rounded-full bg-[var(--op-field)] p-[3px] shadow-[inset_0_1px_2px_rgba(20,20,20,0.06)]">
-          {MODES.map(([id, text]) => {
+        <div role="radiogroup" aria-label="Match mode" className="grid auto-cols-fr grid-flow-col rounded-full bg-[var(--op-field)] p-[3px] shadow-[inset_0_1px_2px_rgba(20,20,20,0.06)]">
+          {modes.map(([id, text]) => {
             const on = props.match_mode === id
             return (
               <button
@@ -247,7 +269,7 @@ function KeywordPanel({ props, onChange }: { props: KeywordProps; onChange: (p: 
       <div className="flex flex-col gap-2">
         <span className={label}>Look for keywords in</span>
         <div className="flex flex-wrap gap-1.5">
-          {SOURCES.map(([id, text]) => {
+          {sources.map(([id, text]) => {
             const on = props.look_in.includes(id)
             return (
               <button
@@ -268,10 +290,12 @@ function KeywordPanel({ props, onChange }: { props: KeywordProps; onChange: (p: 
       </div>
 
       <div className="px-0.5 text-[11px] leading-normal text-[var(--op-muted)]">
-        STOP, UNSUBSCRIBE and similar opt-out words are handled before any flow, so they can't be used as keywords.
+        {channel === "instagram"
+          ? "Button replies include the questions and menu people tap in the chat."
+          : "STOP, UNSUBSCRIBE and similar opt-out words are handled before any flow, so they can't be used as keywords."}
       </div>
 
-      <NextStep props={props} set={(patch) => onChange({ ...props, ...patch } as KeywordProps)} trigger />
+      <NextStep props={props} set={(patch) => onChange({ ...props, ...patch } as KeywordProps)} trigger="a message matches" />
     </>
   )
 }

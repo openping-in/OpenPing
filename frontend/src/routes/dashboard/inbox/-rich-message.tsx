@@ -157,7 +157,8 @@ function CardFields({ card, at, removable, upload, imageUrl, onChange, onRemove 
   </fieldset>;
 }
 
-function PostPicker({ picked, load, onPick }: { picked: Post | null; load: (after?: string) => Promise<{ posts: Post[]; after: string | null }>; onPick: (post: Post) => void }) {
+/** Your posts to pick from. `picked` holds the IDs of those chosen. */
+export function PostPicker({ picked, load, onPick }: { picked: string[]; load: (after?: string) => Promise<{ posts: Post[]; after: string | null }>; onPick: (post: Post) => void }) {
   const [posts, setPosts] = useState<Post[] | null>(null);
   const [after, setAfter] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -175,7 +176,7 @@ function PostPicker({ picked, load, onPick }: { picked: Post | null; load: (afte
   if (!posts && !error) return <LoaderCircle className="mx-auto my-4 animate-spin text-[var(--op-muted)]" aria-label="Loading posts" />;
   return <div className="flex max-h-64 flex-col gap-2 overflow-y-auto">
     <div role="listbox" aria-label="Your posts" className="grid grid-cols-[repeat(auto-fill,minmax(96px,1fr))] gap-1.5">
-      {posts?.map((p) => <button key={p.id} type="button" role="option" aria-selected={picked?.id === p.id} title={p.caption} onClick={() => onPick(p)} className={`relative aspect-square cursor-pointer overflow-hidden rounded-xl border-0 bg-[var(--op-chip)] p-0 ${picked?.id === p.id ? "outline-3 -outline-offset-3 outline-[#C2410C]" : ""}`}>
+      {posts?.map((p) => <button key={p.id} type="button" role="option" aria-selected={picked.includes(p.id)} title={p.caption} onClick={() => onPick(p)} className={`relative aspect-square cursor-pointer overflow-hidden rounded-xl border-0 bg-[var(--op-chip)] p-0 ${picked.includes(p.id) ? "outline-3 -outline-offset-3 outline-[#C2410C]" : ""}`}>
         {p.image ? <img src={p.image} alt={p.caption || "Post"} loading="lazy" className="size-full object-cover" /> : <span className="line-clamp-4 p-2 text-[11px] text-[var(--op-muted)]">{p.caption || "Post"}</span>}
       </button>)}
     </div>
@@ -207,7 +208,7 @@ export function RichEditor({ rich, maxReplies, problem, upload, imageUrl, loadPo
       {rich.cards.map((card, i) => <CardFields key={card.key} card={card} at={i} removable={rich.cards.length > 1} upload={upload} imageUrl={imageUrl} onChange={(change) => patch(card.key, change)} onRemove={() => onChange(() => ({ ...rich, cards: drop(rich.cards, i) }))} />)}
       {rich.cards.length < MAX_CARDS && <button type="button" onClick={() => onChange(() => ({ ...rich, cards: [...rich.cards, newCard()] }))} className={`${addButton} flex-none self-center`}><Plus size={13} />Add card</button>}
     </div>}
-    {rich.type === "post" && <PostPicker picked={rich.post} load={loadPosts} onPick={(post) => onChange(() => ({ type: "post", post }))} />}
+    {rich.type === "post" && <PostPicker picked={rich.post ? [rich.post.id] : []} load={loadPosts} onPick={(post) => onChange(() => ({ type: "post", post }))} />}
     <p className="m-0 text-xs text-[var(--op-muted)]">{problem || (rich.type === "buttons" || rich.type === "carousel" ? "Ready to send. A button without a link sends its label back as their reply." : "Ready to send")}</p>
   </section>;
 }
