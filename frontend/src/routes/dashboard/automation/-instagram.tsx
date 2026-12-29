@@ -6,17 +6,15 @@ import { ChannelIcon } from "@/components/channel-icon"
 import { Dropdown } from "@/components/ui/dropdown"
 
 import { PostPicker, type Post } from "../inbox/-rich-message"
-import { ICONS, MEDIA_NODES, api, newId, starterGraph, type Catalog, type CatalogEntry, type FlowNode, type Graph, type MatchMode, type Media } from "./-flow"
+import { ICONS, MEDIA_NODES, api, newId, type CatalogEntry, type FlowNode, type MatchMode, type Media } from "./-flow"
 import { Heading, label } from "./-inspector"
 import {
   IG_TEXT_BYTES,
   OPS,
   OWN_HINTS,
   PAUSES,
-  RECIPES,
   TIMEOUT_NAMES,
   bytes,
-  recipeGraph,
   type Account,
   type Channel,
   type CommentReplyProps,
@@ -449,46 +447,50 @@ function Handoff({ props, set }: { props: HandoffProps; set: Set }) {
 // ---- The flow ----
 
 /** Which channel the flow runs on, and which Instagram account. */
-export function FlowAccount({ channel, accounts, value, onChange }: { channel: Channel; accounts: Account[]; value: string | null; onChange: (id: string | null) => void }) {
+export function FlowAccount({ channel, accounts, value, onChange, onChannelChange }: {
+  channel: Channel
+  accounts: Account[]
+  value: string | null
+  onChange: (id: string | null) => void
+  /** Provided while a new flow has only neutral steps, so the user can pick its channel directly. */
+  onChannelChange?: (channel: Channel) => void
+}) {
   const mine = accounts.filter((a) => a.channel === "instagram")
-  if (channel === "whatsapp") return <span className="inline-flex items-center gap-1"><ChannelIcon channel="whatsapp" size={12} /> WhatsApp</span>
-  if (mine.length < 2 && !value) return <span className="inline-flex items-center gap-1"><ChannelIcon channel="instagram" size={12} /> {mine[0] ? `@${mine[0].name}` : "Instagram"}</span>
+  const picker = onChannelChange ? (
+    <span role="group" aria-label="Flow channel" className="inline-flex items-center gap-0.5 rounded-full bg-[var(--op-field)] p-0.5">
+      {(["whatsapp", "instagram"] as const).map((ch) => (
+        <button
+          key={ch}
+          type="button"
+          aria-pressed={channel === ch}
+          onClick={() => onChannelChange(ch)}
+          className={`inline-flex cursor-pointer items-center gap-1 rounded-full border-0 px-2 py-0.5 text-[11px] font-semibold ${channel === ch ? "bg-[var(--op-card)] text-[var(--op-ink)] shadow-[0_1px_2px_rgba(20,20,20,0.08)]" : "bg-transparent text-[var(--op-muted)] hover:text-[var(--op-ink)]"}`}
+        >
+          <ChannelIcon channel={ch} size={12} />
+          {ch === "whatsapp" ? "WhatsApp" : "Instagram"}
+        </button>
+      ))}
+    </span>
+  ) : null
+
+  if (channel === "whatsapp") {
+    return picker ?? <span className="inline-flex items-center gap-1"><ChannelIcon channel="whatsapp" size={13} /> WhatsApp</span>
+  }
+  if (mine.length < 2 && !value) {
+    return (
+      <span className="inline-flex items-center gap-1.5">
+        {picker ?? <span className="inline-flex items-center gap-1"><ChannelIcon channel="instagram" size={13} /> {mine[0] ? `@${mine[0].name}` : "Instagram"}</span>}
+        {picker && mine[0] && <span>@{mine[0].name}</span>}
+      </span>
+    )
+  }
   return (
-    <span className="inline-flex items-center gap-1">
-      <ChannelIcon channel="instagram" size={12} />
+    <span className="inline-flex items-center gap-1.5">
+      {picker ?? <ChannelIcon channel="instagram" size={13} />}
       <Dropdown aria-label="Instagram account" size="sm" value={value ?? "all"} onChange={(id) => onChange(id === "all" ? null : id)}
         options={[{ value: "all", label: "All Instagram accounts" }, ...mine.map((a) => ({ value: a.id, label: `@${a.name ?? a.external_id}` })),
           ...(value && !mine.some((a) => a.id === value) ? [{ value, label: "Disconnected account" }] : [])]} />
     </span>
-  )
-}
-
-/** What a new flow starts from. Shown once an Instagram account is connected; until then a flow is WhatsApp's. */
-export function StartPicker({ catalog, onPick }: { catalog: Catalog; onPick: (channel: Channel, graph: Graph, name: string) => void }) {
-  const tile = "flex min-h-[132px] cursor-pointer flex-col items-start gap-2 rounded-[20px] border border-[var(--op-line)] bg-[var(--op-card)] p-4 text-left hover:shadow-[0_8px_24px_rgba(20,20,20,0.08)] focus-visible:outline-2 focus-visible:outline-[#E2560F]"
-  const card = (key: string, icon: string, title: string, text: string, pick: () => void) => (
-    <button key={key} type="button" onClick={pick} className={tile}>
-      <span className="flex size-9 items-center justify-center rounded-full bg-[var(--op-peach)]">
-        <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="var(--op-rust)" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={ICONS[icon]} /></svg>
-      </span>
-      <span className="text-[15px] font-semibold tracking-[-0.01em] text-[var(--op-ink)]">{title}</span>
-      <span className="text-[13px] leading-snug text-[var(--op-muted)]">{text}</span>
-    </button>
-  )
-  const blank = starterGraph(catalog)
-  const grid = "grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-3"
-  const heading = "op-display m-0 flex items-center gap-2 text-lg font-semibold tracking-[-0.02em]"
-  return (
-    <div className="mx-auto flex w-full max-w-[1040px] flex-1 flex-col gap-4 px-6 py-8">
-      <h1 className="op-display m-0 text-[28px] font-bold tracking-[-0.03em]">What should this flow do?</h1>
-      <h2 className={heading}><ChannelIcon channel="instagram" size={18} /> On Instagram</h2>
-      <div className={grid}>
-        {RECIPES.filter((r) => r.steps.every(([, type]) => catalog[type])).map((r) => card(r.id, r.icon, r.title, r.text, () => onPick("instagram", recipeGraph(r, catalog), r.name)))}
-        {card("ig-blank", "ig_text", "Start from scratch", "Just a trigger. Links, ads and story mentions are there too.", () => onPick("instagram", blank, "Untitled flow"))}
-      </div>
-      <h2 className={`${heading} mt-3`}><ChannelIcon channel="whatsapp" size={18} /> On WhatsApp</h2>
-      <div className={grid}>{card("wa-blank", "keyword_trigger", "Reply to a keyword", "Starts when someone messages a word you choose.", () => onPick("whatsapp", blank, "Untitled flow"))}</div>
-    </div>
   )
 }
 

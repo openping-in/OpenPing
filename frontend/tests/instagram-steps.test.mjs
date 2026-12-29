@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { RECIPES, bytes, ownPortLabel, ownSummary, recipeGraph, startsWhen, switchedTrigger, waitingPorts } from '../src/routes/dashboard/automation/-instagram-steps.ts';
+import { bytes, lockedChannel, nodeChannel, ownPortLabel, ownSummary, startsWhen, switchedTrigger, waitingPorts } from '../src/routes/dashboard/automation/-instagram-steps.ts';
 
 const node = (type, properties) => ({ id: 'n', type, position: { x: 0, y: 0 }, properties });
 const buttons = (...types) => types.map((type, i) => ({ key: `k${i}`, type, title: `Button ${i}`, url: '' }));
@@ -25,16 +25,19 @@ test('changing the trigger keeps the keywords both kinds have', () => {
   assert.deepEqual([next.id, next.type, next.properties], ['n', 'ig_comment_trigger', { match: 'keywords', keywords: ['price'], where: 'all' }]);
 });
 
-test('the ready-made flows only connect steps they have', () => {
-  const defaults = {};
-  const catalog = new Proxy({}, { get: () => ({ label: 'x', defaults }) });
-  for (const recipe of RECIPES) {
-    const graph = recipeGraph(recipe, catalog);
-    const ids = new Set(graph.nodes.map((n) => n.id));
-    assert.ok(graph.edges.every((e) => ids.has(e.source) && ids.has(e.target)), recipe.id);
-    assert.equal(new Set(graph.edges.map((e) => `${e.source}:${e.source_port}`)).size, graph.edges.length, recipe.id);
-    assert.ok(graph.nodes.slice(1).every((n) => graph.edges.some((e) => e.target === n.id)), recipe.id);
-  }
+test('nodeChannel and lockedChannel identify WhatsApp, Instagram, and neutral steps', () => {
+  const catalog = {
+    keyword_trigger: { channels: ['whatsapp', 'instagram'] },
+    ig_comment_trigger: { channels: ['instagram'] },
+    send_text: { channels: ['whatsapp'] },
+    condition: { channels: ['whatsapp', 'instagram'] },
+  };
+  assert.equal(nodeChannel(catalog.keyword_trigger), 'neutral');
+  assert.equal(nodeChannel(catalog.ig_comment_trigger), 'instagram');
+  assert.equal(nodeChannel(catalog.send_text), 'whatsapp');
+  assert.equal(lockedChannel({ nodes: [node('keyword_trigger', {}), node('condition', {})], edges: [] }, catalog), null);
+  assert.equal(lockedChannel({ nodes: [node('ig_comment_trigger', {})], edges: [] }, catalog), 'instagram');
+  assert.equal(lockedChannel({ nodes: [node('keyword_trigger', {}), node('send_text', {})], edges: [] }, catalog), 'whatsapp');
 });
 
 test('cards and lists say what a step does', () => {

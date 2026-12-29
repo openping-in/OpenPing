@@ -1,8 +1,23 @@
-// Instagram's flow steps, and the if/else step WhatsApp flows have too: their settings, paths, cards and
-// ready-made flows. Mirrors node_catalog.py in the API. No runtime imports, so -flow.ts can use it.
-import type { Catalog, FlowEdge, FlowNode, Graph, MatchMode, Pause } from "./-flow"
+// Instagram's flow steps, and the if/else step WhatsApp flows have too: their settings, paths and
+// cards. Mirrors node_catalog.py in the API. No runtime imports, so -flow.ts can use it.
+import type { Catalog, CatalogEntry, FlowNode, Graph, MatchMode, Pause } from "./-flow"
 
 export type Channel = "whatsapp" | "instagram"
+export type NodeChannel = Channel | "neutral"
+
+/** Which channel a catalog step belongs to, or "neutral" when it works on both. */
+export function nodeChannel(entry: Pick<CatalogEntry, "channels">): NodeChannel {
+  return entry.channels.length === 1 ? entry.channels[0] : "neutral"
+}
+
+/** The channel locked in by channel-specific steps already on the canvas, or null if only neutral steps exist. */
+export function lockedChannel(graph: Graph, allSteps: Catalog): Channel | null {
+  for (const n of graph.nodes) {
+    const entry = allSteps[n.type]
+    if (entry && entry.channels.length === 1) return entry.channels[0]
+  }
+  return null
+}
 /** From GET /flows/meta/accounts. */
 export type Account = { id: string; channel: Channel; name: string | null; external_id: string }
 export type InstagramPost = { id: string; caption: string; url: string }
@@ -94,7 +109,7 @@ export const OWN_ICONS: Record<string, string> = {
   ig_quick_replies: "M4 5.5h16v6H4zM4 15h4.5v4H4zM11 15h4.5v4H11z",
   ig_buttons: "M5 4.5h14v5H5zM5 14.5h14v5H5zM9 17h6",
   ig_cards: "M7 5h10a1.5 1.5 0 0 1 1.5 1.5v11A1.5 1.5 0 0 1 17 19H7a1.5 1.5 0 0 1-1.5-1.5v-11A1.5 1.5 0 0 1 7 5zM2.5 7.5v9M21.5 7.5v9",
-  ig_whatsapp: "M12 3.5a8.5 8.5 0 0 1 7.4 12.7l1.1 4.3-4.4-1.1A8.5 8.5 0 1 1 12 3.5zM9 9.5c0 3 2.5 5.5 5.5 5.5l1-1.7-2-1-1 .8a5 5 0 0 1-1.6-1.6l.8-1-1-2z",
+  ig_whatsapp: "M12 3.5a8.5 8.5 0 1 1-4.3 15.8L3.5 20.5l1.2-4.2A8.5 8.5 0 0 1 12 3.5zM9 9.5c0 3 2.5 5.5 5.5 5.5l1-1.7-2-1-1 .8a5 5 0 0 1-1.6-1.6l.8-1-1-2z",
   condition: "M12 3.5v5M12 8.5 6 14v6.5M12 8.5l6 5.5v6.5",
   ig_follow_check: "M10 4.5a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7zM3.5 19.5c.6-3.5 3.2-5.5 6.5-5.5 1.3 0 2.5.3 3.5.9M14.5 18l2 2 4-4.5",
   ig_handoff: "M12 4a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7zM5 20c.6-3.8 3.5-6 7-6s6.4 2.2 7 6",
@@ -202,76 +217,4 @@ export function switchedTrigger(n: FlowNode, type: string, catalog: Catalog): Fl
   // A keyword trigger has no such choice: its words are the choice.
   if ("match" in defaults && !("match" in n.properties) && (n.properties.keywords as string[] | undefined)?.length) kept.match = "keywords"
   return { ...n, type, properties: { ...defaults, ...kept } }
-}
-
-// ---- Ready-made flows ----
-
-type StepSpec = [id: string, type: string, x: number, y: number, properties: Record<string, unknown>]
-type Recipe = { id: string; title: string; text: string; icon: string; name: string; steps: StepSpec[]; links: [string, string, string][] }
-
-const DROP = 270
-export const RECIPES: Recipe[] = [
-  {
-    id: "comment", title: "Comment to DM", name: "Comment to DM", icon: "ig_comment_trigger",
-    text: "Someone comments a word like “price”. Answer under the comment and send them a DM.",
-    steps: [
-      ["trigger", "ig_comment_trigger", 0, 0, { match: "keywords", keywords: ["price", "link"] }],
-      ["public", "ig_comment_reply", 0, DROP, { texts: ["Just sent you a DM 📩", "Check your DMs 🙌"] }],
-      ["dm", "ig_private_reply", 0, DROP * 2, { text: "Hi! Thanks for your comment. Want the details? Reply YES and I’ll send them." }],
-      ["details", "ig_text", 0, DROP * 3, { text: "" }],
-    ],
-    links: [["trigger", "out", "public"], ["public", "out", "dm"], ["dm", "answered", "details"]],
-  },
-  {
-    id: "whatsapp", title: "Comment to WhatsApp", name: "Comment to WhatsApp", icon: "ig_whatsapp",
-    text: "Take a commenter from Instagram to a WhatsApp chat, with their first message already written.",
-    steps: [
-      ["trigger", "ig_comment_trigger", 0, 0, { match: "keywords", keywords: ["order", "buy"] }],
-      ["public", "ig_comment_reply", 0, DROP, { texts: ["Sent you a DM 📩"] }],
-      ["dm", "ig_private_reply", 0, DROP * 2, { text: "Hi! We take orders on WhatsApp. Reply YES and I’ll send you the button." }],
-      ["open", "ig_whatsapp", 0, DROP * 3, { text: "Tap below and send the message to start your order.", message: "ORDER" }],
-    ],
-    links: [["trigger", "out", "public"], ["public", "out", "dm"], ["dm", "answered", "open"]],
-  },
-  {
-    id: "keyword", title: "DM keyword", name: "DM keyword", icon: "ig_quick_replies",
-    text: "Someone messages a word like “size”. Ask what they need and answer by their choice.",
-    steps: [
-      ["trigger", "keyword_trigger", 0, 0, {}],
-      ["ask", "ig_quick_replies", 0, DROP, { text: "Hi {{contact.first_name|there}}! What can I help with?", replies: [{ key: "r1", title: "Prices" }, { key: "r2", title: "Talk to someone" }] }],
-      ["prices", "ig_text", -320, DROP * 2 + 40, { text: "" }],
-      ["team", "ig_handoff", 40, DROP * 2 + 40, {}],
-    ],
-    links: [["trigger", "out", "ask"], ["ask", "r1", "prices"], ["ask", "r2", "team"]],
-  },
-  {
-    id: "story", title: "Story reply", name: "Story reply", icon: "ig_story_reply_trigger",
-    text: "Someone replies to your story. Answer straight away, while they’re looking.",
-    steps: [["trigger", "ig_story_reply_trigger", 0, 0, {}], ["answer", "ig_text", 0, DROP, { text: "Thanks for replying to our story, {{contact.first_name|there}}! 💛" }]],
-    links: [["trigger", "out", "answer"]],
-  },
-  {
-    id: "follow", title: "Followers only", name: "Followers only", icon: "ig_follow_check",
-    text: "Give a code or link to people who follow you, and ask the others to follow first.",
-    steps: [
-      ["trigger", "keyword_trigger", 0, 0, {}],
-      ["check", "ig_follow_check", 0, DROP, {}],
-      ["gift", "ig_text", -180, DROP * 2, { text: "" }],
-      ["follow", "ig_text", 180, DROP * 2, { text: "Follow us, then send the word again and I’ll share the code 🎁" }],
-    ],
-    links: [["trigger", "out", "check"], ["check", "yes", "gift"], ["check", "no", "follow"]],
-  },
-  {
-    id: "default", title: "Default reply", name: "Default reply", icon: "ig_default_trigger",
-    text: "Answers messages no other flow takes, once a day per person, so nobody waits in silence.",
-    steps: [["trigger", "ig_default_trigger", 0, 0, {}], ["answer", "ig_text", 0, DROP, { text: "Hi {{contact.first_name|there}}! We’ve got your message and will reply soon." }]],
-    links: [["trigger", "out", "answer"]],
-  },
-]
-
-export function recipeGraph(recipe: Recipe, catalog: Catalog): Graph {
-  return {
-    nodes: recipe.steps.map(([id, type, x, y, properties]) => ({ id, type, position: { x, y }, properties: { ...structuredClone(catalog[type].defaults), ...structuredClone(properties) } })),
-    edges: recipe.links.map(([source, source_port, target]): FlowEdge => ({ id: `${source}-${source_port}`, source, source_port, target })),
-  }
 }
